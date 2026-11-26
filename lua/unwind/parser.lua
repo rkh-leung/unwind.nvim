@@ -39,6 +39,38 @@ function M.compile_path_mappings(mappings)
   return path_util.compile_mappings(mappings)
 end
 
+--- Resolve a stripped subpath against the parent directory of `root` (sibling repos).
+--- Requires at least 2 path segments (`<sibling-repo>/<file>`) and skips filesystem roots.
+---@param segments string[]
+---@param root string Normalized root ending with "/"
+---@param file_exists fun(p: string): boolean
+---@return string? display_path
+---@return string? resolved_path
+local function resolve_in_sibling_repo(segments, root, file_exists)
+  local trimmed_root = root:gsub("/+$", "")
+  local parent_root = vim.fs.dirname(trimmed_root)
+  if not parent_root or parent_root == "" or parent_root == trimmed_root or parent_root == "/" or parent_root:match("^%a:/?$") then
+    return nil, nil
+  end
+  if parent_root:sub(-1) ~= "/" then
+    parent_root = parent_root .. "/"
+  end
+
+  local seg_count = #segments
+  for i = 2, seg_count do
+    local remaining = seg_count - i + 1
+    if remaining >= 2 then
+      local sub_path = table.concat(segments, "/", i)
+      local parent_candidate = canonicalize_lexical(parent_root .. sub_path)
+      if file_exists(parent_candidate) then
+        return sub_path, parent_candidate
+      end
+    end
+  end
+
+  return nil, nil
+end
+
 --- Normalizes a file path:
 --- Strips container / virtual prefixes (e.g. /app/, /var/task/, C:\workspace\)
 --- if a corresponding relative path exists within Neovim's cwd / root.
@@ -271,6 +303,12 @@ function M.resolve_and_normalize_path(raw_path, opts)
         return store_cache(sub_path, abs_candidate, true, nil)
       end
     end
+  end
+
+  -- Fallback: check sibling repositories under the parent directory of root
+  local sibling_display, sibling_abs = resolve_in_sibling_repo(segments, root, file_exists)
+  if sibling_display and sibling_abs then
+    return store_cache(sibling_display, sibling_abs, true, nil)
   end
 
   -- If no local match found, return the sanitized path

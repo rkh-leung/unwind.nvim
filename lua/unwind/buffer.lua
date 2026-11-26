@@ -63,11 +63,6 @@ function M.get_or_create()
   vim.bo[buf].filetype = "unwind"
   vim.bo[buf].modifiable = true
 
-  -- Attach buffer syntax rules for concealing the ^<uid> prefix
-  vim.api.nvim_buf_call(buf, function()
-    vim.cmd([[syntax match UnwindFrameUid /^\^\d\+\s/ conceal]])
-  end)
-
   -- Attach BufWriteCmd and QuitPre autocmds once for this buffer
   local augroup = vim.api.nvim_create_augroup("UnwindBuffer_" .. buf, { clear = true })
 
@@ -272,9 +267,18 @@ function M.render(session, target_buf, target_win)
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
   vim.bo[buf].modified = false
 
-  -- Apply syntax highlights
+  -- Apply syntax highlights and conceal ^<uid> prefix via extmarks
   for idx, f in ipairs(frames) do
     local buf_line = idx - 1 -- 0-indexed line in buffer
+    local line_text = lines[idx] or ""
+    local _, prefix_end = line_text:find("^%^%d+%s")
+    if prefix_end then
+      vim.api.nvim_buf_set_extmark(buf, ns_buffer, buf_line, 0, {
+        end_col = prefix_end,
+        conceal = "",
+      })
+    end
+
     local file_entry = (f.file_index and session.files) and session.files[f.file_index] or nil
     local is_avail = true
     if file_entry and file_entry.available ~= nil then
