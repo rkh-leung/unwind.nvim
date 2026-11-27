@@ -193,6 +193,22 @@ do
   assert_eq(vim.bo[buf].modified, true, "buffer remains modified")
   assert_eq(#s.raw_frames, 2, "session raw_frames untouched")
 
+  local changedtick = vim.api.nvim_buf_get_changedtick(buf)
+  vim.fn.confirm = function(_, choices, default)
+    assert_true(choices:find("&Keep staged", 1, true), "last view can close without resolving staged edits")
+    assert_eq(default, 4, "closing defaults to keeping staged edits")
+    return default
+  end
+  vim.api.nvim_win_call(side_win, function() vim.cmd("normal q") end)
+  assert_true(not sidebar.is_open(), "Keep staged hides the last trace view")
+  sidebar.open(s)
+  side_win = sidebar.get_sidebar_win()
+  assert_eq(vim.api.nvim_buf_get_changedtick(buf), changedtick, "reopening keeps staged text and undo")
+  assert_eq(vim.bo[buf].modified, true, "edits remain staged after reopening")
+  local footer = vim.api.nvim_eval_statusline(vim.wo[side_win].statusline, { winid = side_win, maxwidth = 36 }).str
+  assert_true(footer:find("BS discard", 1, true), "staged footer advertises discard")
+  assert_true(not footer:find("Enter open", 1, true), "staged footer omits unavailable jump")
+
   -- Case B: Prompt confirm returns 2 (No) -> discard edits and close
   vim.fn.confirm = function() return 2 end
   vim.api.nvim_win_call(side_win, function()
@@ -442,6 +458,75 @@ do
 
   sidebar.hide()
   unwind.setup({ confirm_sync = true })
+  unwind.clear()
+end
+
+print("--> [Buffer Edit] Inserting beside a filtered row uses its raw position...")
+do
+  local sess = sessions.create({
+    root = test_root,
+    transient = true,
+    filter_enabled = true,
+    frames = {
+      { file = "vendor/bundle/dependency.rb", line = 1, method = "hidden" },
+      { file = "tests/fixtures/dummy.txt", line = 1, method = "selected" },
+      { file = "tests/fixtures/dummy.txt", line = 2, method = "tail" },
+    },
+  })
+  unwind.activate_session(sess)
+  local trace_win = sidebar.get_sidebar_win()
+  local selected_uid, tail_uid = sess.frames[1].uid, sess.frames[2].uid
+  assert_eq(#sess.frames, 2, "vendor frame is filtered")
+
+  vim.api.nvim_win_call(trace_win, function()
+    vim.api.nvim_win_set_cursor(0, { 1, 0 })
+    vim.cmd("normal o")
+  end)
+  assert_eq(sess.raw_frames[1].method, "hidden", "hidden predecessor keeps its position")
+  assert_eq(sess.raw_frames[2].uid, selected_uid, "selected frame precedes the inserted location")
+  assert_eq(sess.raw_frames[3].origin, "manual", "source location is inserted directly after the selected frame")
+  assert_eq(sess.raw_frames[4].uid, tail_uid, "tail frame stays after the insertion")
+
+  vim.api.nvim_win_call(trace_win, function()
+    vim.api.nvim_win_set_cursor(0, { 1, 0 })
+    vim.cmd("normal O")
+  end)
+  assert_eq(sess.raw_frames[1].method, "hidden", "insert-before also keeps the hidden predecessor")
+  assert_eq(sess.raw_frames[2].origin, "manual", "source location is inserted immediately before the selected frame")
+  assert_eq(sess.raw_frames[3].uid, selected_uid, "selected frame follows the inserted location")
+  unwind.clear()
+end
+
+print("--> [Buffer Edit] Sync confirmation distinguishes deleted and reordered rows...")
+do
+  local sess = sessions.create({
+    root = test_root,
+    transient = true,
+    frames = {
+      { file = "tests/fixtures/dummy.txt", line = 1, method = "first" },
+      { file = "tests/fixtures/dummy.txt", line = 2, method = "second" },
+      { file = "tests/fixtures/dummy.txt", line = 3, method = "third" },
+    },
+  })
+  unwind.setup({ confirm_sync = true })
+  unwind.activate_session(sess)
+  local buf = buffer_mod.get()
+  local rows = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  local prompt
+  local orig_confirm = vim.fn.confirm
+  vim.fn.confirm = function(msg)
+    prompt = msg
+    return 3
+  end
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { rows[1], rows[3] })
+  assert_eq(buffer_mod.synchronize(buf, sess), false, "cancel leaves deletion staged")
+  assert_true(prompt:find("Delete: second:2", 1, true), "deletion is reported")
+  assert_true(not prompt:find("Reorder:", 1, true), "shifting after a deletion is not a reorder")
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { rows[3], rows[1] })
+  assert_eq(buffer_mod.synchronize(buf, sess), false, "cancel leaves the reorder staged")
+  assert_true(prompt:find("Reorder: 2 frame(s) repositioned", 1, true), "relative reorder is reported")
+  vim.fn.confirm = orig_confirm
+  buffer_mod.render(sess, buf)
   unwind.clear()
 end
 

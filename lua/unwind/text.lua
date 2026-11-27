@@ -4,8 +4,7 @@
 local M = {}
 
 --- Truncates text so its display width (via nvim_strwidth) does not exceed max_width.
---- Uses binary search over UTF-8 characters via vim.str_utfindex and vim.str_byteindex.
---- Guarantees UTF-8 character boundary safety without corrupting multibyte sequences.
+--- Printable ASCII needs no character conversion. For other text, search over whole characters.
 ---@param text string
 ---@param max_width number
 ---@return string
@@ -19,15 +18,16 @@ function M.truncate_display(text, max_width)
     return text
   end
 
-  -- vim.str_utfindex(s) returns character count in Neovim
-  local char_count = vim.str_utfindex(text)
+  if not text:find("[^ -~]") then
+    return text:sub(1, max_width)
+  end
+
   local low = 0
-  local high = char_count
+  local high = vim.fn.strchars(text)
 
   while low < high do
     local mid = math.floor((low + high + 1) / 2)
-    local byte_index = vim.str_byteindex(text, mid)
-    local candidate = text:sub(1, byte_index)
+    local candidate = vim.fn.strcharpart(text, 0, mid)
 
     if vim.api.nvim_strwidth(candidate) <= max_width then
       low = mid
@@ -36,8 +36,7 @@ function M.truncate_display(text, max_width)
     end
   end
 
-  local byte_index = vim.str_byteindex(text, low)
-  return text:sub(1, byte_index)
+  return vim.fn.strcharpart(text, 0, low)
 end
 
 --- Formats byte size into human-readable binary units (B, KiB, MiB, GiB).

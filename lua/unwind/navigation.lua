@@ -16,14 +16,15 @@ local M = {}
 ---@param file_path string
 ---@param root string
 ---@param path_mappings? table<string, string>
+---@param resolution_opts? table Shared parser options for an availability pass
 ---@return boolean available
 ---@return string resolved_path
-function M.check_file_availability(file_path, root, path_mappings)
+function M.check_file_availability(file_path, root, path_mappings, resolution_opts)
   if not file_path or file_path == "" or parser.is_non_navigable_path(file_path) then
     return false, file_path
   end
 
-  local norm_opts = {
+  local norm_opts = resolution_opts or {
     root = root,
     path_mappings = path_mappings,
   }
@@ -35,10 +36,10 @@ function M.check_file_availability(file_path, root, path_mappings)
   end
   target_path = vim.fs.normalize(target_path)
 
-  if path_util.is_file(target_path) then
+  if path_util.is_file(target_path, norm_opts.stat_cache) then
     return true, target_path
   end
-  if path_util.is_file(file_path) then
+  if path_util.is_file(file_path, norm_opts.stat_cache) then
     return true, file_path
   end
 

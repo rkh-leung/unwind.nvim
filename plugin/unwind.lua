@@ -63,6 +63,10 @@ vim.api.nvim_create_user_command("UnwindBuffer", function()
   require("unwind").open_buffer()
 end, { desc = "Open unwind buffer in current window" })
 
+vim.api.nvim_create_user_command("UnwindRefresh", function()
+  require("unwind").refresh_availability()
+end, { desc = "Refresh stack frame file availability" })
+
 vim.api.nvim_create_user_command("UnwindSearch", function(opts)
   require("unwind").search()
 end, { desc = "Fuzzy search call trace frames" })
@@ -99,9 +103,21 @@ vim.api.nvim_create_user_command("UnwindQuickfix", function()
   require("unwind").quickfix()
 end, { desc = "Export active stacktrace frames to Neovim's quickfix list" })
 
-vim.api.nvim_create_user_command("UnwindExport", function()
-  require("unwind").export()
-end, { desc = "Export active debugging session to Markdown buffer" })
+local export_modes = { "full", "compact" }
+vim.api.nvim_create_user_command("UnwindExport", function(opts)
+  local mode = opts.args
+  if mode ~= "" and not vim.tbl_contains(export_modes, mode) then
+    vim.notify("Unwind: Export mode must be full or compact.", vim.log.levels.ERROR)
+    return
+  end
+  require("unwind").export(nil, mode ~= "" and { mode = mode } or nil)
+end, {
+  nargs = "?",
+  complete = function(arg)
+    return vim.tbl_filter(function(mode) return vim.startswith(mode, arg) end, export_modes)
+  end,
+  desc = "Export the active session as Markdown with full source or method signatures",
+})
 
 vim.api.nvim_create_user_command("UnwindClear", function()
   require("unwind").clear()

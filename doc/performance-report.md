@@ -1,78 +1,65 @@
-# Unwind.nvim — Repository-Wide Performance Engineering Report
+# unwind.nvim performance measurements
 
-## Executive Summary
+## Reproduce a run
 
-This engineering pass performed a comprehensive performance optimization and correctness verification across the `unwind.nvim` repository. All improvements were made while preserving the observable behavior of Unwind.
+From the repository root, run:
 
-**Key guarantees**
-- Exact stack‑trace format recognition and language coverage (Raygun/.NET, Java, Rust, Node.js, Python, Ruby, generic fallback).
-- **Parser equivalence**: a new **golden‑fixture suite** (`tests/parser_equivalence_spec.lua`) validates that the current parser produces *identical* frame objects to the pre‑optimization baseline commit `21ea8d105e…`. The suite runs as part of `./scripts/test.sh` and currently passes.
-- Incremental resolution cache is safe: `ensure_frames_resolved(..., force)` only forces a full re‑resolution when the project root, path mappings, or explicit refresh is requested.
-- Ruby resolver negative‑cache hygiene was fixed; non‑Ruby paths no longer pollute the cache.
-- Benchmark script (`bench/benchmark.lua`) now uses temporary files, asserts successful Tree‑sitter extraction, and separates lightweight markdown‑assembly from method‑extraction workloads.
+```sh
+./scripts/benchmark.sh
+```
 
-## 1. System & Benchmark Environment
+The runner starts headless Neovim with temporary XDG directories. [The benchmark harness](../bench/benchmark.lua) builds synthetic traces and source fixtures. It reports wall-clock median and p95 in milliseconds using `vim.uv.hrtime()`. See the harness for each workload's iteration and warm-up counts.
 
-- **Base Commit SHA:** `21ea8d105e39a7e4b4ff7f6745de6fe09af4b604`
-- **Environment:** macOS (CI runs on Ubuntu for CI benchmarks)
-- **Neovim Version:** NVIM v0.10.4 (LuaJIT 2.1)
-- **Test Suite:** `./scripts/test.sh` → **22/22 suites passed**
+When comparing revisions, run them on the same machine with the same Neovim build, Ruby environment, Tree-sitter parsers, and harness. Check that both runs completed. Use `./scripts/test.sh` separately to verify behavior.
 
-## 2. Benchmark Comparison
+## Before and after
 
-| Workload | Baseline (pre‑optim) | PR #24 (optimized) | Current (post‑fix) | Overall Δ vs Baseline |
-|----------|---------------------:|-------------------:|-------------------:|----------------------:|
-| 2 MiB mixed‑log parse | 3269.725 ms | 73.744 ms | **74.117 ms** | **−97.7 % (44×)** |
-| 5,000 Python frames | 324.478 ms | 156.113 ms | **169.815 ms** | **−47.7 % (1.9×)** |
-| 1,000 unique path parse | 171.781 ms | 129.438 ms | **139.947 ms** | **−18.5 % (1.23×)** |
-| 1,000 repeated path parse | 11.965 ms | 10.056 ms | **11.012 ms** | **−8 %** |
-| Collector (filter disabled) | 2.022 ms | 1.084 ms | **1.791 ms** | **−11 %** |
-| Collector (filter enabled) | 1.306 ms | 1.084 ms | **1.083 ms** | **−17 %** |
-| 1,000‑frame session mutation | 0.348 ms | 0.285 ms | **0.388 ms** | Within noise |
-| Saved‑session persistence | 14.164 ms | 12.009 ms | **12.548 ms** | **−11 %** |
-| 1,000‑row sidebar render | 6.965 ms | 5.551 ms | **5.852 ms** | **−16 %** |
-| Ruby repeated‑path resolve | 1.329 ms | 1.009 ms | **0.985 ms** | **−26 %** |
-| Ruby refresh | 120.456 ms | 111.022 ms | **120.689 ms** | Parity |
-| Markdown export (repeated text) | *(new baseline)* | 2.954 ms | **2.865 ms** | *baseline established* |
-| Markdown export (multi‑method) | *(new)* | *(none)* | **11.018 ms** | *baseline established* |
-| Session frame reorder (200 frames) | *(new)* | 0.698 ms | **0.687 ms** | *baseline established* |
+Measured on 27 November 2026 on macOS arm64 with Neovim 0.12.6 and LuaJIT 2.1. The baseline includes the working-tree sidebar and session changes on top of commit `14a9169`. Both versions ran the same harness twice, sequentially. Each table entry is the median of the two per-run statistics.
 
-## 3. Subsystem Breakdown
+| Workload | Before median (ms) | After median (ms) | Before p95 (ms) | After p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 2 MiB mixed parse | 28.573 | 27.648 | 30.247 | 29.004 |
+| 1000 repeated path parse | 3.034 | 2.779 | 3.254 | 3.028 |
+| 1000 unique path parse | 122.160 | 18.100 | 125.647 | 18.658 |
+| 5000 Python frames | 130.572 | 25.566 | 132.163 | 26.723 |
+| collector filter off | 0.458 | 0.091 | 0.569 | 0.154 |
+| collector filter on | 0.280 | 0.073 | 0.348 | 0.092 |
+| 1000-frame session mutation | 0.078 | 0.089 | 0.261 | 0.275 |
+| saved-session persistence | 2.460 | 2.431 | 3.100 | 3.002 |
+| 1000-row sidebar render | 21.450 | 2.458 | 22.306 | 2.690 |
+| 1000-row sidebar changed render | 22.567 | 2.636 | 24.134 | 2.834 |
+| Ruby repeated-path resolve | 0.216 | 0.212 | 0.472 | 0.500 |
+| Ruby refresh | 114.190 | 107.890 | 114.190 | 107.890 |
+| Markdown export build — repeated text fixture | 0.988 | 0.952 | 1.252 | 1.296 |
+| Markdown export build — multi-method source | 5.464 | 5.298 | 6.890 | 6.880 |
+| Session frame reorder action (200 frames) | 0.218 | 0.051 | 0.290 | 0.102 |
+| Async parser latency (small trace) | 15.592 | 14.812 | 17.791 | 16.023 |
 
-### A. Implemented Optimizations & Correctness Fixes
+Profiling the baseline identified two hotspots. Sidebar truncation repeatedly converted character offsets. It now slices printable ASCII directly and uses whole-character slices for Unicode. The parser spent most of its unique-path workload searching Neovim buffer names for missing files. It now indexes exact loaded file paths once per batch. Availability checks reuse that index and filesystem results within each pass. Path normalization skips component rebuilding for already-clean paths.
 
-1. **Stacktrace Parsing & Candidate Pre‑filter (`lua/unwind/parser.lua`)**
-   - Fast `is_candidate_line` filters irrelevant lines before invoking the full matcher chain.
-   - Verified 100 % frame‑by‑frame equivalence against the baseline via golden fixtures.
+The first sidebar case repeatedly renders the same clean trace. The second changes all 1,000 method labels before each render. Neither measures the terminal display or editing latency. Ruby refresh takes one sample per run with zero warm-up, so its median and p95 represent the same observation. The async workload includes process startup and result handling. Small changes on unrelated workloads can reflect run-to-run variation.
 
-2. **Two‑Component Path Fallback & Normalization**
-   - Restored correct suffix precedence and lexical `..` handling.
-   - Tests added in `tests/path_spec.lua` cover ambiguous suffixes, lexical normalization, and URI parsing.
+## Historical optimization measurements
 
-3. **Ruby Resolver Negative‑Cache Hygiene (`lua/unwind/resolvers/ruby/init.lua`)**
-   - Non‑Ruby paths now return `nil` without caching a false negative.
-   - Deterministic test (`tests/path_spec.lua` case 7) ensures the cache is not polluted.
+The previous tuning report recorded the following medians on macOS with Neovim 0.10.4. Its baseline was commit `21ea8d105e39a7e4b4ff7f6745de6fe09af4b604`. These figures describe that optimization pass. The comparison above uses a different Neovim build and code revision.
 
-4. **Safe Incremental Frame Resolution (`lua/unwind/session_actions.lua`)**
-   - Routine actions resolve only unresolved frames.
-   - Explicit `refresh_availability()` calls `ensure_frames_resolved(..., true)` to invalidate stale caches.
+| Workload | Baseline (ms) | PR #24 (ms) | Post-fix snapshot (ms) |
+| --- | ---: | ---: | ---: |
+| 2 MiB mixed-log parse | 3269.725 | 73.744 | 74.117 |
+| 5,000 Python frames | 324.478 | 156.113 | 169.815 |
+| 1,000 unique path parse | 171.781 | 129.438 | 139.947 |
+| 1,000 repeated path parse | 11.965 | 10.056 | 11.012 |
+| Collector with filter off | 2.022 | 1.084 | 1.791 |
+| Collector with filter on | 1.306 | 1.084 | 1.083 |
+| 1,000-frame session mutation | 0.348 | 0.285 | 0.388 |
+| Saved-session persistence | 14.164 | 12.009 | 12.548 |
+| 1,000-row sidebar render | 6.965 | 5.551 | 5.852 |
+| Ruby repeated-path resolve | 1.329 | 1.009 | 0.985 |
+| Ruby refresh | 120.456 | 111.022 | 120.689 |
+| Markdown export, repeated text fixture | | 2.954 | 2.865 |
+| Markdown export, multi-method source | | | 11.018 |
+| Session frame reorder action, 200 frames | | 0.698 | 0.687 |
 
-5. **Benchmark Suite (`bench/benchmark.lua`)**
-   - Generates temporary source files via `vim.fn.tempname()` and guarantees cleanup.
-   - Asserts successful Tree‑sitter method extraction before timing.
-   - Splits benchmarks into *markdown assembly* and *method extraction* categories.
+The optimization pass added a fast candidate-line check, deferred filesystem resolution until the parser had retained its frames, and tightened Ruby resolver caching. The active code resolves only unresolved paths during routine collection and forces a fresh resolution on explicit refresh. [Parser golden fixtures](../tests/parser_equivalence_spec.lua), [path tests](../tests/path_spec.lua), and [Ruby resolver tests](../tests/ruby_resolver_spec.lua) check the corresponding behavior.
 
-### B. Audited Subsystems Unchanged
-
-(unchanged components listed for reference – see the original report for details)
-
-## 4. Correctness Evidence Summary
-
-- **Differential Golden Corpus**: All supported formats (Node, Raygun, Ruby, Rust, Python, mixed) match the baseline exactly.
-- **Path‑Resolution Tests**: New cases verify two‑component fallback, longest‑prefix matching, and lexical normalization.
-- **Ruby Cache Hygiene**: Tests confirm no cache entries for unrelated paths and proper negative‑caching for genuine misses.
-- **Full Test Suite**: `22/22` suites pass (`./scripts/test.sh`).
-
----
-
-*The documentation now reflects the current code base, including the new parser‑equivalence golden tests, refined benchmark logic, and safety checks around path resolution and Ruby cache handling.*
+For older Linux measurements, see the [benchmark baseline](../bench/baseline.md) and [benchmark report](../bench/report.md).

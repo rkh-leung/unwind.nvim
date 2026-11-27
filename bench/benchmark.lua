@@ -243,6 +243,15 @@ do
     sidebar.render(session)
   end))
 
+  local name_prefix = "edited_step_"
+  table.insert(results, benchmark("1000-row sidebar changed render", 20, function()
+    name_prefix = name_prefix == "edited_step_" and "call_step_" or "edited_step_"
+    for i, frame in ipairs(frames) do
+      frame.method = name_prefix .. i
+    end
+    sidebar.render(session)
+  end))
+
   sidebar.hide()
 end
 

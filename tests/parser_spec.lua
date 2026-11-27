@@ -1486,7 +1486,7 @@ do
   end
   assert_true(side_win ~= nil, "sidebar window found")
   local stl = vim.wo[side_win].statusline or ""
-  local footer_found = stl:find("1/1 tests/fixtures/dummy.txt:1") ~= nil
+  local footer_found = stl:find("1/1", 1, true) and stl:find("Enter open", 1, true)
   assert_true(footer_found, "footer statusline must be present after activating reloaded session, statusline: " .. vim.inspect(stl))
 
   test_sidebar.hide()
@@ -1540,6 +1540,9 @@ do
   assert_eq(#s.frames, frames_count_before, "dd edits buffer without mutating session until = sync")
   assert_eq(vim.bo[side_buf].modified, true, "buffer is marked modified after dd")
 
+  vim.api.nvim_win_call(side_win, function()
+    vim.cmd([[execute "normal \<BS>"]])
+  end)
   test_sidebar.hide()
   unwind.clear()
 end

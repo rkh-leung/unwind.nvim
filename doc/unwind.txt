@@ -7,34 +7,38 @@ CONTENTS                                                      *unwind-contents*
     2. Configuration .................................... |unwind-config|
     3. Commands ........................................ |unwind-commands|
     4. Keymaps .......................................... |unwind-keymaps|
-    5. Hooks & Extensibility ............................... |unwind-hooks|
+    5. Hooks and Extensibility ............................ |unwind-hooks|
     6. Async Parsing ....................................... |unwind-async|
 
 ==============================================================================
-1. INTRODUCTION                                                  *unwind-intro*
+1. INTRODUCTION                                         *unwind* *unwind-intro*
 
-unwind.nvim is a lightweight persistent debugging session and call-trace
-navigation manager for Neovim (>= 0.10).
+unwind.nvim is a debugging session and call-trace manager for Neovim 0.10
+or later. A session contains an ordered list of source locations. Import a
+stacktrace, build a session by exploring code, or combine both workflows.
+
+Call require("unwind").setup() to install the default global mappings.
+
+Copy a trace and press `<leader>c`, or use |:UnwindClipboard|. To start from
+source, run |:UnwindAdd| in a file. To paste into Unwind, run |:UnwindInput|,
+paste the trace, and submit with `<C-s>` or `:w`. The paste window also
+accepts `:W` and `:Write`. In Normal mode, `q` or `<Esc>` cancels. Use
+|:UnwindSidebar| if the sidebar was closed before pasting.
+
+Open |:UnwindMenu| or press `<leader>w` to create or open a session. Use
+`<CR>` to activate a row, `r` to rename a saved session, `d` to delete it,
+and `q` or `<Esc>` to close the menu. Select "Save current session..." or
+press `s` in the trace view to name and save a session. Saved sessions
+persist as JSON under stdpath("state")/unwind/, keyed by project root.
 
 ==============================================================================
 2. CONFIGURATION                                                *unwind-config*
 
-Configure unwind.nvim using `require("unwind").setup(opts)`:
+The following example shows the defaults. Pass changed values to setup().
 >lua
     require("unwind").setup({
-      -- Whether to hide external/vendor library frames by default
       filter_out_of_project = false,
-
-      -- Table of source directory prefixes to map between paths
       path_mappings = {},
-
-      -- Maximum input buffer size in bytes for ingestion (default: 2 MiB)
-      max_input_bytes = 2 * 1024 * 1024,
-
-      -- Maximum stack frames to parse and display (default: 1000)
-      max_frames = 1000,
-
-      -- Patterns considered external vendor/library code
       ignore_patterns = {
         "shared/bundle/",
         "vendor/bundle/",
@@ -42,13 +46,15 @@ Configure unwind.nvim using `require("unwind").setup(opts)`:
         "node_modules/",
         "^/usr/",
       },
-
-      -- Markdown export configuration
+      max_input_bytes = 2 * 1024 * 1024,
+      max_frames = 1000,
+      add_position = "after_active",
+      confirm_sync = true,
+      picker = "auto",
+      picker_opts = {},
       export = {
         fallback_context_lines = 10,
       },
-
-      -- Keymaps to install (or false to disable default keymaps)
       keymaps = {
         menu = "<leader>w",
         clipboard = "<leader>c",
@@ -57,73 +63,166 @@ Configure unwind.nvim using `require("unwind").setup(opts)`:
         next_file = "]f",
         prev_file = "[f",
       },
-
-      -- Override pre-existing non-Unwind keymaps
       force_keymaps = false,
     })
 <
+Set path_mappings to map deployed path prefixes to absolute or project-relative
+paths. For example, { ["/app/"] = "./" } maps /app/src/a.lua to src/a.lua under
+the session root. Mappings are tried longest prefix first.
 
-Schema validation via `vim.validate` automatically warns or aborts on invalid
-types.
+Set filter_out_of_project to true to start imports with external frames
+hidden. ignore_patterns accepts path substrings and Lua patterns. max_frames
+has a supported upper bound of 20000. add_position can be "after_active",
+"before_active", or "end".
+
+picker accepts "auto", "fzf-lua", "telescope", "snacks", "mini.pick", "select",
+a registered picker name, or a Lua function. "auto" tries those integrations
+in order, then uses vim.ui.select(). picker_opts is passed to integrations that
+accept options. Use "select" to choose the built-in fallback directly.
+
+Set keymaps or an individual keymap entry to false to disable global
+mappings. force_keymaps allows replacing existing global mappings. Trace
+buffer shortcuts are available independently of the global maps.
 
 ==============================================================================
 3. COMMANDS                                                   *unwind-commands*
 
-:UnwindClipboard            Ingest stacktrace from clipboard
-:UnwindSelection            Ingest stacktrace from visual selection
-:UnwindFile <file>          Ingest stacktrace from a file path
-:UnwindInput                Open interactive input window
-:UnwindMenu                 Toggle session manager floating window
-:UnwindAdd                  Add current buffer location to active session
-:UnwindSidebar              Toggle persistent call-trace sidebar
-:UnwindAnnotate             Add/edit annotation for active frame
-:UnwindNext / :UnwindPrev   Jump between frames
-:UnwindNextFile / :UnwindPrevFile Jump between files
-:UnwindToggleFilter         Toggle vendor filtering
-:UnwindQuickfix             Export frames to Neovim quickfix list
-:UnwindExport               Export session to Markdown buffer
-:UnwindClear                Clear active session and diagnostics
-:UnwindRubyInfo             Show Ruby environment discovery status
+:Unwind [file]                       *:Unwind*
+    Import a file or open the interactive paste window.
+
+:UnwindFile {file}                   *:UnwindFile*
+:UnwindClipboard                     *:UnwindClipboard*
+:[range]UnwindSelection              *:UnwindSelection*
+    Import from a file, the + register, or a visual selection or line range.
+
+:UnwindInput                         *:UnwindInput*
+    Open the interactive paste window.
+
+:UnwindMenu                          *:UnwindMenu*
+    Toggle the session manager.
+
+:UnwindAdd [index]                   *:UnwindAdd*
+:UnwindAddBefore                     *:UnwindAddBefore*
+:UnwindAddAfter                      *:UnwindAddAfter*
+    Add a source location. An explicit index uses the full session order,
+    including hidden frames. Before and After insert beside the active frame.
+    With no active session, Unwind creates an untitled one.
+
+:UnwindSidebar                       *:UnwindSidebar*
+:UnwindBuffer                        *:UnwindBuffer*
+    Toggle the sidebar in the current tab or show the trace in this window.
+
+:UnwindNext                          *:UnwindNext*
+:UnwindPrev                          *:UnwindPrev*
+:UnwindNextFile                      *:UnwindNextFile*
+:UnwindPrevFile                      *:UnwindPrevFile*
+    Cycle through the visible frames or jump between distinct files.
+
+:UnwindSearch                        *:UnwindSearch*
+:UnwindFind                          *:UnwindFind*
+    Search frames with the selected picker.
+
+:UnwindAnnotate                      *:UnwindAnnotate*
+    Edit the active frame's note. Submit an empty note to remove it.
+
+:UnwindRefresh                       *:UnwindRefresh*
+    Recheck file availability and path resolution. Staged text is preserved.
+
+:UnwindToggleFilter                  *:UnwindToggleFilter*
+    Hide or show vendor and out-of-workspace frames.
+
+:UnwindQuickfix                      *:UnwindQuickfix*
+    Open the current frame list in quickfix.
+
+:UnwindExport [full|compact]         *:UnwindExport*
+    Export the current frame list to a Markdown scratch buffer. Full mode
+    includes method bodies or context excerpts. Both modes respect the filter.
+    In full mode, frames and their source blocks link to each other. A recorded
+    line outside the current source gets a warning on its frame and no excerpt.
+    Use `:UnwindExport compact` for a file index, one row per frame, inline
+    failure reasons, and deduplicated method declarations.
+    With a trace active, run :checkhealth unwind to check its language parsers.
+    Use :write {file} to save it.
+
+:UnwindRubyInfo                      *:UnwindRubyInfo*
+    Show the Ruby environment and source discovery information.
+
+:UnwindClear                         *:UnwindClear*
+    Clear the active session and source decorations. Saved sessions remain
+    available in the session manager.
 
 ==============================================================================
 4. KEYMAPS                                                     *unwind-keymaps*
 
-Default normal-mode keybindings:
-    `<leader>w`  - Open session manager (|:UnwindMenu|)
-    `<leader>c`  - Ingest from clipboard (|:UnwindClipboard|)
-    `]u`         - Next frame (|:UnwindNext|)
-    `[u`         - Previous frame (|:UnwindPrev|)
-    `]f`         - Next file (|:UnwindNextFile|)
-    `[f`         - Previous file (|:UnwindPrevFile|)
+Default global Normal-mode mappings:
+
+    <leader>w   Open the session manager (|:UnwindMenu|)
+    <leader>c   Import the clipboard (|:UnwindClipboard|)
+    ]u / [u     Next / previous frame (|:UnwindNext| / |:UnwindPrev|)
+    ]f / [f     Next / previous file (|:UnwindNextFile| / |:UnwindPrevFile|)
+
+In the sidebar or |:UnwindBuffer|:
+
+    ?           Show shortcuts. Close them with <Esc>, q, or ?.
+    <CR>        Open the frame under the cursor.
+    o / O       Add the source location after / before the selected frame.
+    e           Replace the selected frame with the source location.
+    a           Add or edit the selected frame's note.
+    /           Search frames. <leader>f is an alias.
+    r           Refresh file availability.
+    s           Prompt for a name and save the session.
+    E           Export to Markdown.
+    = / :w      Synchronize staged edits.
+    <BS>        Discard staged edits.
+    q           Close this view. The last view defaults to keeping staged
+                edits when there are pending trace changes.
+
+Use native edits such as dd, p, and yyp to stage changes. The header shows
+[+] while the buffer is modified. Sync displays a preview unless confirm_sync
+is false. Resolve staged changes before switching sessions, clearing the
+active session, or changing the filter. Staged rows are shared across open
+trace views, so you can sync from another tab. Frame jumps stay in the tab
+where they were initiated.
 
 ==============================================================================
-5. HOOKS & EXTENSIBILITY                                         *unwind-hooks*
+5. HOOKS AND EXTENSIBILITY                                       *unwind-hooks*
 
-Register custom resolvers, UI components, and lifecycle listeners:
+Listen for session_created, session_activated, session_changed, and
+session_deleted. Call off_event with the event name and the listener ID
+returned by on_event.
 >lua
     local unwind = require("unwind")
-
-    -- Custom resolver:
-    unwind.register_resolver("my_resolver", {
-      resolve = function(frame, root) ... end,
-    })
-
-    -- Event listener:
-    unwind.on_event("session_mutated", function(session) ... end)
+    local id = unwind.on_event("session_activated", function(session)
+      vim.notify(session.name or "Untitled")
+    end)
+    -- unwind.off_event("session_activated", id)
 <
+Register a custom search picker with register_picker(name, callback).
+The callback receives (items, actions, opts). Use actions.jump(item),
+actions.delete(item), or actions.annotate(item). Select a registered picker
+through setup({ picker = name }) or search({ picker = name }).
+
+The unwind.hooks module also provides registries for resolver, UI component,
+and exporter extensions that integrations retrieve and invoke.
 
 ==============================================================================
 6. ASYNC PARSING                                                 *unwind-async*
 
-Ingest large traces non-blockingly using background jobs:
+Use parse_async to run parsing in a headless Neovim worker. This API returns
+frames to the callback. The normal import commands parse in-process and
+activate a session.
 >lua
-    local handle = require("unwind").parse_async(raw_text, function(frames)
-      -- handle parsed frames
+    local unwind = require("unwind")
+    local job = unwind.parse_async(raw_text, function(frames, err)
+      if err then
+        vim.notify(err, vim.log.levels.ERROR)
+      else
+        vim.notify(("Parsed %d frames"):format(#frames))
+      end
     end)
-
-    -- If you invoke unwind.async.parser.cancel() you can abort a pending parse
-    -- (e.g. when the user changes the clipboard quickly):
-    require("unwind.async.parser").cancel(handle)
+    -- unwind.cancel_parse_async(job)
 <
+A new worker cancels the previous one. The worker uses nvim from PATH and
+can fall back to in-process parsing.
 
 vim:tw=78:ts=8:ft=help:norl:

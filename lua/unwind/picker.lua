@@ -115,6 +115,9 @@ function M.build_actions(session, config)
         return
       end
       local cur_sess = state.current() or session
+      if cur_sess ~= session or not require("unwind.buffer").allow_session_update(session) then
+        return
+      end
       local target_idx = nil
       for d_idx, f in ipairs(cur_sess.frames or {}) do
         if f == item.frame or (item.uid and f.uid == item.uid) or (f.raw_index and f.raw_index == item.raw_index) then

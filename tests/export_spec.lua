@@ -259,12 +259,16 @@ do
   local full_text = table.concat(res.lines, "\n")
 
   -- Both occurrences in investigation path
-  assert_true(full_text:find("1. find_user") ~= nil)
-  assert_true(full_text:find("2. find_user") ~= nil)
-  assert_true(full_text:find("3. update_account") ~= nil)
+  assert_true(full_text:find('1. <a id="unwind-frame-1"></a>find_user', 1, true))
+  assert_true(full_text:find('2. <a id="unwind-frame-2"></a>find_user', 1, true))
+  assert_true(full_text:find('3. <a id="unwind-frame-3"></a>update_account', 1, true))
 
   -- Both frame 1 and 2 reference Method 1
-  assert_true(full_text:find("Source: Method 1") ~= nil)
+  local _, references = full_text:gsub(vim.pesc("Source: [Method 1](#unwind-source-1)"), "")
+  assert_eq(references, 2, "both frames link to the same method block")
+  assert_true(full_text:find('<a id="unwind-source-1"></a>Method 1', 1, true), "method block has a stable anchor")
+  assert_true(full_text:find("Trace frames: [Frame 1, line 2](#unwind-frame-1), [Frame 2, line 3](#unwind-frame-2)", 1, true),
+    "deduplicated source links back to every frame and its trace line")
 
   -- Unique methods extracted should be 2 (find_user and update_account)
   assert_true(full_text:find("Unique methods extracted: 2") ~= nil)
@@ -595,6 +599,153 @@ do
   assert_true(full_text:find("Unique methods extracted: 1") ~= nil)
   assert_true(full_text:find("Frames in session: 100") ~= nil)
   assert_true(full_text:find("Frames included: 100") ~= nil)
+end
+
+print("--> [Export Spec 17] Signature mode respects the frame filter and omits source bodies and excerpts...")
+do
+  unwind.clear()
+  local inline_file = test_root .. "/app/inline_signatures.lua"
+  local source = "local function first(a) return 'body_one' end; local function second(b) return 'body_two' end"
+  vim.fn.writefile({
+    source,
+    "-- fallback_source_must_stay_hidden",
+    "local function multiline(",
+    "  left,",
+    "  right)",
+    "  return 'body_three'",
+    "end",
+  }, inline_file)
+  local session = sessions.create({
+    root = test_root,
+    transient = true,
+    filter_enabled = true,
+    frames = {
+      { file = inline_file, line = 1, col = 16, method = "file", note = "Keep this note" },
+      { file = "app/inline_signatures.lua", line = 1, col = 32, method = "first", origin = "manual" },
+      { file = inline_file, line = 1, col = assert(source:find("second", 1, true)), method = "second" },
+      { file = inline_file, line = 2 },
+      { file = inline_file, line = 6, method = "multiline" },
+      { file = inline_file, line = 100, method = "file" },
+      { file = vendor_file, line = 2, method = "vendor_helper" },
+      { file = missing_file, line = 1, method = "missing_method" },
+    },
+  })
+  unwind.activate_session(session)
+
+  local result = export.build(session, { mode = "compact" })
+  local markdown = table.concat(result.lines, "\n")
+  assert_eq(result.manifest.included_frames, 7, "current repo filter is applied")
+  assert_eq(#result.manifest.extracted_methods, 3, "repeat frames deduplicate and same-line methods remain distinct")
+  assert_eq(result.manifest.extracted_methods[1].code, "local function first(a)", "inline body stays out of signature")
+  assert_eq(result.manifest.extracted_methods[2].code, "local function second(b)", "adjacent method stays out of signature")
+  assert_eq(result.manifest.extracted_methods[3].code, "local function multiline(\n  left,\n  right)",
+    "multiline signatures retain all parameters")
+  assert_eq(result.manifest.export_bytes, #markdown, "signature export has an exact byte count")
+  assert_true(markdown:find("Keep this note", 1, true), "path annotations remain available")
+  assert_true(markdown:find("missing_method", 1, true), "missing source retains the trace method name")
+  assert_true(markdown:find("Source file unavailable.", 1, true), "missing source is clearly marked")
+  assert_true(markdown:find("No enclosing method declaration", 1, true), "parsed source explains an out-of-method frame")
+  assert_true(markdown:find("Recorded line 100 is outside the current source (7 lines).", 1, true),
+    "a stale trace line is distinguished from an in-range non-method location")
+  assert_true(markdown:find("Coverage: 4/7 included frames, 3 distinct signatures.", 1, true),
+    "frame coverage includes reused signatures")
+  assert_true(not markdown:find("differs from trace method 'file'", 1, true), "generic file labels do not warn")
+  for _, unwanted in ipairs({ "body_one", "body_two", "body_three", "fallback_source_must_stay_hidden", "vendor_helper" }) do
+    assert_true(not markdown:find(unwanted, 1, true), "signature export excludes " .. unwanted)
+  end
+
+  assert_true(markdown:find("- F1: app/inline_signatures.lua", 1, true), "index uses a project-relative path")
+  assert_true(markdown:find("| 2 | F1:1:32 | S1 | manual |", 1, true), "relative alias reuses the file and signature IDs")
+  assert_true(markdown:find("| 1 | F1:1:16 | S1<br>Note: Keep this note | trace |", 1, true),
+    "notes, columns and origin are retained")
+  assert_true(markdown:find("| 6 | F1:100 | Recorded line 100 is outside the current source (7 lines). | trace |", 1, true),
+    "stale locations have inline reasons")
+  assert_true(markdown:find("Source file unavailable. Trace method: missing_method", 1, true),
+    "unavailable source keeps the recorded method hint")
+  assert_true(not markdown:find("### Warnings", 1, true), "compact report keeps warnings inline")
+
+  local full = export.build(session)
+  assert_true(table.concat(full.lines, "\n"):find("body_one", 1, true), "full export still includes source bodies")
+
+  unwind.toggle_filter()
+  vim.cmd.runtime("plugin/unwind.lua")
+  local original_buffer = vim.api.nvim_get_current_buf()
+  pcall(vim.cmd, "UnwindExport signatures")
+  assert_eq(vim.api.nvim_get_current_buf(), original_buffer, "removed mode does not fall back to exporting full source")
+  assert_eq(pcall(export.build, session, { mode = "signatures" }), false, "Lua rejects the removed mode")
+  vim.cmd("UnwindExport compact")
+  assert_eq(vim.bo.filetype, "markdown", "compact command opens a Markdown buffer")
+  assert_eq(vim.api.nvim_buf_get_lines(0, 0, 1, false)[1], "# Trace signatures", "compact command selects the new layout")
+  local unfiltered = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+  assert_true(unfiltered:find("local function vendor_helper()", 1, true), "unfiltered command export includes vendor signatures")
+  assert_true(not unfiltered:find("return 42", 1, true), "vendor bodies stay out of compact mode")
+  unwind.clear()
+end
+
+print("--> [Export Spec 18] Missing signature parsers are reported once per language...")
+do
+  local java_file = test_root .. "/app/Service.java"
+  local ruby_file = test_root .. "/app/service.rb"
+  vim.fn.writefile({ "class Service {", "  void run() {}", "}" }, java_file)
+  vim.fn.writefile({ "def run", "  puts :ok", "end" }, ruby_file)
+  local session = sessions.create({
+    root = test_root,
+    transient = true,
+    frames = {
+      { file = java_file, line = 1, method = "file" },
+      { file = java_file, line = 2, method = "file" },
+      { file = ruby_file, line = 1, method = "file" },
+    },
+  })
+  local get_parser = vim.treesitter.get_parser
+  vim.treesitter.get_parser = function() return nil, "parser unavailable for test" end
+  local ok, result = pcall(export.build, session, { mode = "compact" })
+  local full_ok, full = pcall(export.build, session)
+  vim.treesitter.get_parser = get_parser
+  assert_true(ok, tostring(result))
+  assert_eq(result.manifest.unavailable_sources, 0, "files exist on disk")
+  assert_eq(result.manifest.incomplete_extractions, 3, "every affected frame is counted")
+  assert_eq(#result.warnings, 2, "one warning for each language")
+  assert_true(result.warnings[1]:find("Tree-sitter parser for 'java'", 1, true))
+  assert_true(result.warnings[2]:find("Tree-sitter parser for 'ruby'", 1, true))
+  local markdown = table.concat(result.lines, "\n")
+  assert_true(markdown:find("- F1: app/Service.java", 1, true), "file index identifies frames without a method")
+  assert_true(not markdown:find("puts :ok", 1, true), "a parser failure does not expose the source body")
+  assert_true(full_ok, tostring(full))
+  local full_markdown = table.concat(full.lines, "\n")
+  assert_true(full_markdown:find("Unique methods extracted: 0", 1, true), "excerpts are not counted as methods")
+  assert_true(full_markdown:find("Context excerpts: 2", 1, true), "deduplicated excerpts have their own count")
+  assert_true(full_markdown:find("puts :ok", 1, true), "full export preserves fallback excerpts")
+  assert_eq(#full.warnings, 2, "full export also groups parser warnings by language")
+end
+
+print("--> [Export Spec 19] Full export omits EOF excerpts and warns on the affected frame...")
+do
+  local shortened_file = test_root .. "/app/shortened.lua"
+  vim.fn.writefile({ "-- unrelated EOF text" }, shortened_file)
+  local session = sessions.create({
+    root = test_root,
+    transient = true,
+    frames = {
+      { file = shortened_file, line = 2, method = "gone" },
+      { file = "app/models/user.lua", line = 4, method = "file" },
+    },
+  })
+  unwind.rebuild_derived(session)
+  local result = export.build(session, { mode = "full" })
+  local markdown = table.concat(result.lines, "\n")
+  assert_eq(result.manifest.unavailable_sources, 0, "stale locations do not count as missing files")
+  assert_eq(result.manifest.incomplete_extractions, 2, "both the stale frame and the valid excerpt are counted")
+  assert_eq(#result.manifest.extracted_methods, 1, "the in-range frame still gets an excerpt")
+  assert_true(not markdown:find("unrelated EOF text", 1, true), "stale frame never emits the end of the file")
+  local warning = "Recorded line 2 is outside the current source (1 line)."
+  assert_true(markdown:find("shortened.lua:2\n   Source: Unavailable\n   Warning: " .. warning, 1, true),
+    "warning appears on the stale frame")
+  local _, warning_count = markdown:gsub(vim.pesc(warning), "")
+  assert_eq(warning_count, 1, "warning does not repeat in the summary")
+  assert_true(table.concat(result.warnings, "\n"):find(warning, 1, true), "export warning status includes the stale frame")
+  assert_true(markdown:find("[Excerpt 1](#unwind-source-1)", 1, true), "in-range excerpt has a forward link")
+  assert_true(markdown:find("[Frame 2, line 4](#unwind-frame-2)", 1, true), "in-range excerpt links back to its frame")
 end
 
 isolated.cleanup()

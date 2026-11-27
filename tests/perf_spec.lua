@@ -142,4 +142,39 @@ do
   unwind.clear()
 end
 
+print("--> [Perf Spec 7] Bulk resolution indexes exact loaded paths once per operation...")
+do
+  local parser = require("unwind.parser")
+  local root = vim.fn.tempname()
+  local exact = vim.api.nvim_create_buf(false, false)
+  vim.api.nvim_buf_set_name(exact, root .. "/src/exact[1].js")
+  local sibling = vim.api.nvim_create_buf(false, false)
+  vim.api.nvim_buf_set_name(sibling, root .. "/elsewhere/other.js")
+  local unloaded = vim.fn.bufadd(root .. "/src/unloaded.js")
+  local trace = table.concat({
+    "    at Handler.execute (src/exact[1].js:10:5)",
+    "    at Handler.execute (src/other.js:10:5)",
+    "    at Handler.execute (src/unloaded.js:10:5)",
+  }, "\n")
+
+  local list_bufs = vim.api.nvim_list_bufs
+  local scans = 0
+  vim.api.nvim_list_bufs = function()
+    scans = scans + 1
+    return list_bufs()
+  end
+  local frames = parser.parse(trace, { root = root })
+  vim.api.nvim_list_bufs = list_bufs
+  assert_eq(scans, 1, "all missing paths share one loaded-buffer index")
+  assert_true(frames[1].navigable, "literal brackets in the loaded file name match")
+  assert_eq(frames[1].resolved_path, root .. "/src/exact[1].js", "loaded path resolves against the project")
+  assert_eq(frames[2].navigable, false, "an unrelated buffer with the same basename stays unavailable")
+  assert_eq(frames[3].navigable, false, "unloaded buffer is excluded")
+
+  vim.api.nvim_buf_delete(exact, { force = true })
+  assert_eq(parser.parse(trace, { root = root })[1].navigable, false, "the next operation sees the closed buffer")
+  vim.api.nvim_buf_delete(sibling, { force = true })
+  vim.api.nvim_buf_delete(unloaded, { force = true })
+end
+
 print("All deterministic perf spec tests PASSED successfully!")

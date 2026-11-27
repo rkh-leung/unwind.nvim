@@ -34,6 +34,7 @@ do
   assert_true(not source_extract.methods_disagree("Foo::Bar.call", "call"))
   assert_true(not source_extract.methods_disagree("block in run", "run"))
   assert_true(not source_extract.methods_disagree(nil, "anything"))
+  assert_true(not source_extract.methods_disagree("file", "actual_method"), "path-only labels are not method hints")
 end
 
 print("--> [Source Extract 3] Reading disk vs unsaved buffer...")

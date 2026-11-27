@@ -40,6 +40,13 @@ function M.detect_fence_lang(fpath)
   return map[ext] or ext
 end
 
+function M.detect_parser_lang(path, buf)
+  local fallback = M.detect_fence_lang(path)
+  local ok, filetype = pcall(vim.filetype.match, { filename = path, buf = buf })
+  local lang = ok and filetype and filetype ~= "" and filetype or fallback
+  return vim.treesitter.language.get_lang(lang) or lang
+end
+
 --- Read source lines and metadata without modifying editor window/buffer state.
 --- Uses loaded Neovim buffer (including unsaved modifications) if one exists for the canonical path;
 --- otherwise reads cleanly from disk.
@@ -96,6 +103,10 @@ function M.read_source(abs_path)
   end
 
   local lines = vim.split(content, "\n", { plain = true })
+  if content == "" or content:sub(-1) == "\n" then
+    -- A final line terminator does not create another source line.
+    table.remove(lines)
+  end
   return {
     lines = lines,
     source_type = "disk",
@@ -108,7 +119,8 @@ end
 ---@param extracted_name? string
 ---@return boolean disagree
 function M.methods_disagree(trace_method, extracted_name)
-  if not trace_method or trace_method == "" or not extracted_name or extracted_name == "" then
+  -- Older path-only frames used "file" as their method label.
+  if not trace_method or trace_method == "" or trace_method == "file" or not extracted_name or extracted_name == "" then
     return false
   end
 
@@ -158,13 +170,49 @@ function M.create_context()
   return ctx
 end
 
---- Extract enclosing method or context excerpt for a frame
+-- Stop at the syntax node that begins the body. Some grammars expose the
+-- declaration boundary more directly, including for empty or one-line methods.
+local function extract_signature(node, lang, buf)
+  local start_row, start_col = node:range()
+  local end_row, end_col
+  if lang == "lua" or lang == "ruby" then
+    local header_end = node:field("parameters")[1]
+    if lang == "ruby" then
+      header_end = header_end or node:field("name")[1]
+    end
+    if header_end then
+      local _, _, row, col = header_end:range()
+      end_row, end_col = row, col
+    end
+  elseif lang == "python" then
+    for child in node:iter_children() do
+      if child:type() == ":" then
+        local _, _, row, col = child:range()
+        end_row, end_col = row, col
+        break
+      end
+    end
+  else
+    local body = node:field("body")[1]
+    if body then
+      end_row, end_col = body:range()
+    end
+  end
+
+  if not end_row or (start_row == end_row and start_col >= end_col) then
+    return nil
+  end
+  local lines = vim.api.nvim_buf_get_text(buf, start_row, start_col, end_row, end_col, {})
+  return vim.trim(table.concat(lines, "\n"))
+end
+
+--- Extract enclosing method, signature, or context excerpt for a frame
 ---@param abs_path string
 ---@param target_line number
----@param opts? { column?: number, col?: number, method_hint?: string, fallback_context_lines?: number }
+---@param opts? { column?: number, col?: number, method_hint?: string, fallback_context_lines?: number, signature_only?: boolean }
 ---@param ctx? table Optional per-export extraction context for caching
 ---@return {
----   kind: "method"|"excerpt",
+---   kind: "method"|"signature"|"excerpt",
 ---   name: string,
 ---   code: string,
 ---   lang: string,
@@ -173,8 +221,10 @@ end
 ---   trace_line: number,
 ---   source_type: string,
 ---   incomplete?: boolean,
----   warning?: string
+---   warning?: string,
+---   source_id?: string
 --- }|nil
+---@return {kind: string, message: string}? failure
 function M.extract(abs_path, target_line, opts, ctx)
   opts = opts or {}
   local method_hint = opts.method_hint
@@ -186,7 +236,7 @@ function M.extract(abs_path, target_line, opts, ctx)
   end
 
   if file_entry == false then
-    return nil
+    return nil, { kind = "source", message = "Source could not be read." }
   end
 
   if not file_entry then
@@ -195,7 +245,7 @@ function M.extract(abs_path, target_line, opts, ctx)
       if ctx and ctx.sources then
         ctx.sources[abs_path] = false
       end
-      return nil
+      return nil, { kind = "source", message = "Source could not be read." }
     end
 
     local fence_lang = M.detect_fence_lang(abs_path)
@@ -215,18 +265,15 @@ function M.extract(abs_path, target_line, opts, ctx)
       end
     end
 
-    local lang_to_use = fence_lang
+    local lang_to_use = M.detect_parser_lang(abs_path, scratch_buf)
     local ts_parser = nil
     if scratch_buf then
-      local ok_lang, parser_lang = pcall(function()
-        local ft = vim.filetype.match({ filename = abs_path, buf = scratch_buf })
-        return ft or fence_lang
-      end)
-      lang_to_use = (ok_lang and parser_lang and parser_lang ~= "") and parser_lang or fence_lang
       local ok_p, p = pcall(vim.treesitter.get_parser, scratch_buf, lang_to_use)
       if ok_p and p then
-        ts_parser = p
-        pcall(function() p:parse() end)
+        local ok_parse, trees = pcall(p.parse, p)
+        if ok_parse and trees and trees[1] then
+          ts_parser = p
+        end
       end
     end
 
@@ -254,9 +301,11 @@ function M.extract(abs_path, target_line, opts, ctx)
   local ts_parser = file_entry.ts_parser
 
   local extracted = nil
+  local enclosing_method_found = false
+  local line_out_of_range = target_line and (target_line < 1 or target_line > total_lines)
 
   -- Attempt Tree-sitter extraction
-  if scratch_buf and ts_parser then
+  if scratch_buf and ts_parser and not line_out_of_range then
       local ts_row = math.max(0, (target_line or 1) - 1)
       local target_line_text = lines[ts_row + 1] or ""
       local line_len = #target_line_text
@@ -275,11 +324,7 @@ function M.extract(abs_path, target_line, opts, ctx)
       end
 
       local function find_enclosing_function_at(col)
-        if not vim.treesitter.get_node then return nil end
-        local ok_node, n = pcall(vim.treesitter.get_node, {
-          bufnr = scratch_buf,
-          pos = { ts_row, col },
-        })
+        local ok_node, n = pcall(ts_parser.named_node_for_range, ts_parser, { ts_row, col, ts_row, col })
         if not ok_node or not n then return nil end
         local cur = n
         while cur do
@@ -303,13 +348,20 @@ function M.extract(abs_path, target_line, opts, ctx)
       end
 
       if func_node then
+        enclosing_method_found = true
         local s_row, s_col, e_row, e_col = func_node:range()
-        local method_cache_key = string.format("%s:%d:%d", abs_path, s_row, e_row)
+        local method_cache_key = string.format("%s:%d:%d:%d:%d:%s",
+          abs_path, s_row, s_col, e_row, e_col, opts.signature_only and "signature" or "method")
         if ctx and ctx.methods and ctx.methods[method_cache_key] then
           extracted = ctx.methods[method_cache_key]
         else
           local end_exclusive = (e_col == 0 and e_row > s_row) and e_row or (e_row + 1)
-          local method_slice = vim.api.nvim_buf_get_lines(scratch_buf, s_row, end_exclusive, false)
+          local code
+          if opts.signature_only then
+            code = extract_signature(func_node, lang_to_use, scratch_buf)
+          else
+            code = table.concat(vim.api.nvim_buf_get_lines(scratch_buf, s_row, end_exclusive, false), "\n")
+          end
           local extracted_name = location.get_function_name(lang_to_use, func_node, scratch_buf) or method_hint or "anonymous"
 
           local warning = nil
@@ -317,20 +369,23 @@ function M.extract(abs_path, target_line, opts, ctx)
             warning = string.format("Extracted method '%s' differs from trace method '%s'", extracted_name, method_hint)
           end
 
-          extracted = {
-            kind = "method",
-            name = extracted_name,
-            code = table.concat(method_slice, "\n"),
-            lang = fence_lang,
-            start_line = s_row + 1,
-            end_line = s_row + #method_slice,
-            trace_line = target_line,
-            source_type = file_entry.source_type,
-            incomplete = false,
-            warning = warning,
-          }
-          if ctx and ctx.methods then
-            ctx.methods[method_cache_key] = extracted
+          if code and code ~= "" then
+            extracted = {
+              kind = opts.signature_only and "signature" or "method",
+              name = extracted_name,
+              code = code,
+              lang = fence_lang,
+              start_line = s_row + 1,
+              end_line = end_exclusive,
+              trace_line = target_line,
+              source_type = file_entry.source_type,
+              incomplete = false,
+              warning = warning,
+              source_id = opts.signature_only and method_cache_key or nil,
+            }
+            if ctx and ctx.methods then
+              ctx.methods[method_cache_key] = extracted
+            end
           end
         end
       end
@@ -344,11 +399,30 @@ function M.extract(abs_path, target_line, opts, ctx)
     return extracted
   end
 
+  local failure
+  if line_out_of_range then
+    failure = {
+      kind = "out_of_range",
+      message = string.format("Recorded line %d is outside the current source (%d %s).",
+        target_line, total_lines, total_lines == 1 and "line" or "lines"),
+    }
+  elseif not ts_parser then
+    local message = lang_to_use == "" and "Could not determine the Tree-sitter language for this source."
+      or string.format("Tree-sitter parser for '%s' is unavailable or could not parse the source. Install or update the parser in Neovim.", lang_to_use)
+    failure = { kind = "parser", message = message }
+  else
+    local message = enclosing_method_found and "The parser did not expose a supported signature boundary."
+      or "No enclosing method declaration at the recorded source location."
+    failure = { kind = "location", message = message }
+  end
+  if opts.signature_only or line_out_of_range then
+    return nil, failure
+  end
+
   -- Fallback: extract context lines around target_line
   if target_line and total_lines > 0 then
-    local clamped_line = math.max(1, math.min(target_line, total_lines))
     local half = math.floor(fallback_lines_count / 2)
-    local s_idx = math.max(1, clamped_line - half)
+    local s_idx = math.max(1, target_line - half)
     local e_idx = math.min(total_lines, s_idx + fallback_lines_count - 1)
     if e_idx - s_idx + 1 < fallback_lines_count then
       s_idx = math.max(1, e_idx - fallback_lines_count + 1)
@@ -361,7 +435,7 @@ function M.extract(abs_path, target_line, opts, ctx)
 
     return {
       kind = "excerpt",
-      name = method_hint or string.format("line %d", clamped_line),
+      name = method_hint or string.format("line %d", target_line),
       code = table.concat(snippet_lines, "\n"),
       lang = fence_lang,
       start_line = s_idx,
@@ -369,8 +443,8 @@ function M.extract(abs_path, target_line, opts, ctx)
       trace_line = target_line,
       source_type = file_entry.source_type,
       incomplete = true,
-      warning = "Tree-sitter parser or enclosing method not found; extracted source excerpt",
-    }
+      warning = failure.message .. " Exported a context excerpt.",
+    }, failure
   end
 
   return nil

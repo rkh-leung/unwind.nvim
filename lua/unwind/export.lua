@@ -29,6 +29,91 @@ local function get_safe_fence(code)
   return string.rep("`", max_ticks + 1)
 end
 
+local function table_cell(text)
+  return (text:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")
+    :gsub("\\", "&#92;"):gsub("|", "&#124;"):gsub("[\r\n]+", "<br>"))
+end
+
+local function compact_path(path, root)
+  local inside, relative = path_util.is_in_root(path, root)
+  if inside then
+    return relative
+  end
+  local parent = vim.fs.dirname(root)
+  if parent and parent ~= root then
+    inside, relative = path_util.is_in_root(path, parent)
+    if inside then
+      return "../" .. relative
+    end
+  end
+  return path
+end
+
+local function render_compact(manifest, frames, file_paths, rows, methods, frame_to_method)
+  local lines = {
+    "# Trace signatures",
+    "",
+    "Session: " .. manifest.session_name .. " · Project: " .. manifest.project_name,
+    string.format("Filter: %s · %d/%d frames included",
+      manifest.filter_enabled and "project only" or "all sources", manifest.included_frames, manifest.total_frames),
+    "Declarations reflect local source. Manual frames are investigation steps.",
+    "",
+    "## Files",
+    "",
+    "Relative paths start at the project root.",
+    "",
+  }
+  for id, path in ipairs(file_paths) do
+    table.insert(lines, string.format("- F%d: %s", id, table_cell(path)))
+  end
+  vim.list_extend(lines, {
+    "",
+    "## Frames",
+    "",
+    "| # | Location | Signature or status | Origin |",
+    "| ---: | --- | --- | --- |",
+  })
+  local matched = 0
+  for idx, frame in ipairs(frames) do
+    local row = rows[idx]
+    local location = string.format("F%d:%d", row.file_id, frame.line or 1)
+    local col = frame.col or frame.column
+    if col and col > 1 then
+      location = location .. ":" .. col
+    end
+    local method = methods[frame_to_method[idx]]
+    local status = row.issue or "Signature unavailable"
+    if method then
+      matched = matched + 1
+      status = "S" .. method.id
+      if row.issue then
+        status = status .. ". " .. row.issue
+      end
+    elseif frame.method and frame.method ~= "" and frame.method ~= "file" then
+      status = status .. " Trace method: " .. frame.method
+    end
+    if frame.note and frame.note ~= "" then
+      status = status .. "\nNote: " .. frame.note
+    end
+    table.insert(lines, string.format("| %d | %s | %s | %s |",
+      idx, location, table_cell(status), frame.origin == "manual" and "manual" or "trace"))
+  end
+
+  vim.list_extend(lines, { "", "## Signatures", "" })
+  for _, method in ipairs(methods) do
+    local origin = method.source_type == "buffer (unsaved)" and " (unsaved buffer)" or ""
+    table.insert(lines, string.format("### S%d F%d:%d%s", method.id, method.file_id, method.start_line, origin))
+    table.insert(lines, "")
+    local fence = get_safe_fence(method.code)
+    table.insert(lines, fence .. (method.lang or ""))
+    vim.list_extend(lines, vim.split(method.code, "\n", { plain = true }))
+    vim.list_extend(lines, { fence, "" })
+  end
+  table.insert(lines, string.format("Coverage: %d/%d included frames, %d distinct signatures.", matched, #frames, #methods))
+  table.insert(lines, "")
+  return lines
+end
+
 --- Build structured Markdown export data from a session
 ---@param session table
 ---@param opts? table Export configuration options
@@ -43,6 +128,10 @@ function M.build(session, opts)
   end
 
   opts = vim.tbl_deep_extend("force", {}, M.defaults, opts or {})
+  if opts.mode ~= nil and opts.mode ~= "compact" and opts.mode ~= "full" then
+    error("Unwind: Export mode must be full or compact.", 2)
+  end
+  local compact = opts.mode == "compact"
   local root = session.root or vim.fs.normalize(vim.fn.getcwd())
   local filter_enabled = session.filter_enabled == true
   local total_frames = session.raw_frames and #session.raw_frames or 0
@@ -114,8 +203,16 @@ function M.build(session, opts)
   -- Pre-scan included frames to resolve paths and extract methods with deduplication
   -- Uses a scoped extraction context to avoid redundant file reads and parser creation
   local method_items = {}
+  local context_excerpts = 0
   local method_dedup_map = {} -- key: resolved_path + ":" + start_line + ":" + end_line -> method_index
   local frame_to_method_idx = {} -- included_idx -> method_index or nil
+  local stale_frame_reasons = {}
+  local inline_warning_indexes = {}
+  local reported_parser_warnings = {}
+  local file_ids, file_paths, compact_rows = {}, {}, {}
+  local canonical_paths = {}
+  local uv = vim.uv or vim.loop
+  local compact_root = compact and (uv.fs_realpath(root) or root)
 
   local extraction_ctx = source_extract.create_context()
   local ok_extract, extract_err = pcall(function()
@@ -125,30 +222,70 @@ function M.build(session, opts)
         abs_target = root .. "/" .. abs_target
       end
       abs_target = abs_target and vim.fs.normalize(abs_target) or nil
+      local row
+      if compact then
+        if abs_target then
+          local canonical = canonical_paths[abs_target] or uv.fs_realpath(abs_target) or abs_target
+          canonical_paths[abs_target] = canonical
+          abs_target = canonical
+        end
+        local key = abs_target and path_util.comparison_key(abs_target)
+          or (frame.file or frame.path or "")
+        local file_id = file_ids[key]
+        if not file_id then
+          file_id = #file_paths + 1
+          file_ids[key] = file_id
+          file_paths[file_id] = abs_target and compact_path(abs_target, compact_root) or "Unknown file"
+        end
+        row = { file_id = file_id }
+        compact_rows[idx] = row
+      end
 
       local is_available = abs_target and (path_util.is_file(abs_target) or (vim.uv or vim.loop).fs_stat(abs_target) ~= nil) and frame.navigable ~= false
 
       if not is_available then
+        if row then row.issue = "Source file unavailable." end
         frame_to_method_idx[idx] = nil
         manifest.unavailable_sources = manifest.unavailable_sources + 1
         table.insert(warnings, string.format("Source file unavailable for frame %d: %s", frame.raw_index or idx, frame.file or frame.path or "unknown"))
       else
-        local extracted = source_extract.extract(abs_target, frame.line, {
+        local extracted, failure = source_extract.extract(abs_target, frame.line, {
           column = frame.col or frame.column,
           method_hint = frame.method,
           fallback_context_lines = opts.fallback_context_lines,
+          signature_only = compact,
         }, extraction_ctx)
 
+        if row then row.issue = failure and failure.message or (extracted and extracted.warning) end
+        local parser_failure = failure and failure.kind == "parser"
+        if parser_failure and not reported_parser_warnings[failure.message] then
+          table.insert(warnings, extracted and extracted.warning or failure.message)
+          reported_parser_warnings[failure.message] = true
+        end
         if not extracted then
           frame_to_method_idx[idx] = nil
-          manifest.unavailable_sources = manifest.unavailable_sources + 1
-          table.insert(warnings, string.format("Could not read or extract source for frame %d: %s:%d", frame.raw_index or idx, frame.file or frame.path, frame.line or 1))
+          if not compact and failure and failure.kind == "out_of_range" then
+            manifest.incomplete_extractions = manifest.incomplete_extractions + 1
+            stale_frame_reasons[idx] = failure.message
+            table.insert(warnings, string.format("Frame %d (%s): %s", idx, frame.file or frame.path or "unknown", failure.message))
+            inline_warning_indexes[#warnings] = true
+          elseif compact and (not failure or failure.kind ~= "source") then
+            manifest.incomplete_extractions = manifest.incomplete_extractions + 1
+            if not parser_failure then
+              table.insert(warnings, string.format("Method signature unavailable for frame %d: %s:%d. %s",
+                frame.raw_index or idx, frame.file or frame.path or "unknown", frame.line or 1,
+                failure and failure.message or ""))
+            end
+          else
+            manifest.unavailable_sources = manifest.unavailable_sources + 1
+            table.insert(warnings, string.format("Could not read or extract source for frame %d: %s:%d", frame.raw_index or idx, frame.file or frame.path, frame.line or 1))
+          end
         else
-          if extracted.warning then
+          if extracted.warning and not parser_failure then
             table.insert(warnings, string.format("Frame %d (%s): %s", frame.raw_index or idx, frame.file or frame.path, extracted.warning))
           end
 
-          local dedup_key = string.format("%s:%d:%d", abs_target, extracted.start_line, extracted.end_line)
+          local dedup_key = extracted.source_id or string.format("%s:%d:%d", abs_target, extracted.start_line, extracted.end_line)
           local existing_method_idx = method_dedup_map[dedup_key]
 
           if existing_method_idx then
@@ -156,6 +293,9 @@ function M.build(session, opts)
           else
             if extracted.kind == "excerpt" or extracted.incomplete then
               manifest.incomplete_extractions = manifest.incomplete_extractions + 1
+            end
+            if extracted.kind == "excerpt" then
+              context_excerpts = context_excerpts + 1
             end
 
             table.insert(method_items, {
@@ -173,6 +313,7 @@ function M.build(session, opts)
               source_type = extracted.source_type,
               incomplete = extracted.incomplete or false,
               warning = extracted.warning,
+              file_id = row and row.file_id or nil,
             })
             local new_method_idx = #method_items
             method_dedup_map[dedup_key] = new_method_idx
@@ -190,13 +331,24 @@ function M.build(session, opts)
     error(extract_err)
   end
 
+  manifest.extracted_methods = method_items
+  local text_util = require("unwind.text")
+  if compact then
+    lines = render_compact(manifest, included_frames, file_paths, compact_rows, method_items, frame_to_method_idx)
+    manifest.export_bytes = #table.concat(lines, "\n")
+    manifest.export_size = text_util.format_bytes(manifest.export_bytes)
+    return { lines = lines, warnings = warnings, manifest = manifest }
+  end
+
   -- Render Investigation Path items
+  local method_frame_links = {}
   for idx, frame in ipairs(included_frames) do
     local frame_num = idx
     local method_label = (frame.method and frame.method ~= "") and frame.method or (frame.file or "Unknown")
+    local method_idx = frame_to_method_idx[idx]
     local origin_suffix = (frame.origin == "manual") and " [manual]" or ""
 
-    table.insert(lines, string.format("%d. %s%s", frame_num, method_label, origin_suffix))
+    table.insert(lines, string.format('%d. <a id="unwind-frame-%d"></a>%s%s', frame_num, frame_num, method_label, origin_suffix))
 
     local display_file = frame.file or frame.path or "unknown"
     local line_num = frame.line or 1
@@ -209,13 +361,19 @@ function M.build(session, opts)
       table.insert(lines, string.format("   Annotation: %s", frame.note))
     end
 
-    local method_idx = frame_to_method_idx[idx]
     if method_idx then
       local m_item = method_items[method_idx]
       local label_prefix = (m_item.kind == "excerpt") and "Excerpt" or "Method"
-      table.insert(lines, string.format("   Source: %s %d", label_prefix, method_idx))
+      table.insert(lines, string.format("   Source: [%s %d](#unwind-source-%d)", label_prefix, method_idx, method_idx))
+      method_frame_links[method_idx] = method_frame_links[method_idx] or {}
+      local trace_location = col_num and col_num > 1 and string.format("%d:%d", line_num, col_num) or tostring(line_num)
+      table.insert(method_frame_links[method_idx], string.format("[Frame %d, line %s](#unwind-frame-%d)",
+        frame_num, trace_location, frame_num))
     else
       table.insert(lines, "   Source: Unavailable")
+      if stale_frame_reasons[idx] then
+        table.insert(lines, "   Warning: " .. stale_frame_reasons[idx])
+      end
     end
 
     table.insert(lines, "")
@@ -231,13 +389,13 @@ function M.build(session, opts)
   else
     for _, item in ipairs(method_items) do
       local label_prefix = (item.kind == "excerpt") and "Excerpt" or "Method"
-      table.insert(lines, string.format("### %s %d — %s", label_prefix, item.id, item.method_name))
+      table.insert(lines, string.format('### <a id="unwind-source-%d"></a>%s %d — %s', item.id, label_prefix, item.id, item.method_name))
       table.insert(lines, "")
       table.insert(lines, string.format("File: %s", item.file))
       if item.source_type and item.source_type ~= "disk" then
         table.insert(lines, string.format("Source origin: %s", item.source_type))
       end
-      table.insert(lines, string.format("Trace line: %d", item.trace_line or 1))
+      table.insert(lines, "Trace frames: " .. table.concat(method_frame_links[item.id], ", "))
 
       if item.kind == "method" then
         table.insert(lines, string.format("Method lines: %d–%d", item.start_line, item.end_line))
@@ -252,10 +410,10 @@ function M.build(session, opts)
       table.insert(lines, "")
       local fence = get_safe_fence(item.code)
       table.insert(lines, string.format("%s%s", fence, item.lang or ""))
-  local code_lines = vim.split(item.code, "\n", { plain = true })
-  for _, c_line in ipairs(code_lines) do
-    table.insert(lines, c_line)
-  end
+      local code_lines = vim.split(item.code, "\n", { plain = true })
+      for _, c_line in ipairs(code_lines) do
+        table.insert(lines, c_line)
+      end
       table.insert(lines, fence)
       table.insert(lines, "")
     end
@@ -267,26 +425,28 @@ function M.build(session, opts)
   table.insert(lines, string.format("Frames in session: %d", total_frames))
   table.insert(lines, string.format("Frames included: %d", included_count))
   table.insert(lines, string.format("Frames excluded by filter: %d", excluded_count))
-  table.insert(lines, string.format("Unique methods extracted: %d", #method_items))
+  table.insert(lines, string.format("Unique methods extracted: %d", #method_items - context_excerpts))
+  table.insert(lines, string.format("Context excerpts: %d", context_excerpts))
   table.insert(lines, string.format("Unavailable sources: %d", manifest.unavailable_sources))
   table.insert(lines, string.format("Incomplete extractions: %d", manifest.incomplete_extractions))
 
   local size_line_idx = #lines + 1
   table.insert(lines, "") -- placeholder for Export size line
 
-  if #warnings > 0 then
-    table.insert(lines, "")
-    table.insert(lines, "### Warnings")
-    for _, w in ipairs(warnings) do
+  local warnings_heading = false
+  for idx, w in ipairs(warnings) do
+    if not inline_warning_indexes[idx] then
+      if not warnings_heading then
+        table.insert(lines, "")
+        table.insert(lines, "### Warnings")
+        warnings_heading = true
+      end
       table.insert(lines, string.format("- %s", w))
     end
   end
   table.insert(lines, "")
 
-  manifest.extracted_methods = method_items
-
   -- Measure final generated output and report deterministic integer-only byte count
-  local text_util = require("unwind.text")
   local total_output_bytes = 0
   for _ = 1, 10 do
     lines[size_line_idx] = string.format("Export size: %d bytes", total_output_bytes)

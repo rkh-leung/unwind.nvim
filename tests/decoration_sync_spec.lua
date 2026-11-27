@@ -20,7 +20,11 @@ local decorator = require("unwind.decorator")
 local session_actions = require("unwind.session_actions")
 local sessions = require("unwind.sessions")
 local state = require("unwind.state")
+local sidebar = require("unwind.sidebar")
+local trace = require("unwind.buffer")
 local test_env = require("tests.helpers.environment")
+
+vim.cmd.runtime("plugin/unwind.lua")
 
 local isolated = test_env.setup_isolated_env()
 local test_root = test_env.create_temp_dir("decor_sync_root_")
@@ -149,24 +153,121 @@ do
   local vl = get_virtual_lines(buf)
   assert_true(vl ~= nil, "extmarks exist for available file")
 
+  local staged = { "", "manual.lua:3" }
+  local trace_buf = trace.get()
+  local trace_win = sidebar.get_sidebar_win()
+  vim.api.nvim_buf_set_lines(trace_buf, 0, -1, false, staged)
+  vim.api.nvim_win_set_cursor(trace_win, { 2, 2 })
+  local tick = vim.api.nvim_buf_get_changedtick(trace_buf)
+
   -- Remove file from disk
   os.remove(dynamic_file)
-  unwind.refresh_availability()
+  vim.cmd.UnwindRefresh()
 
   local vl_missing = get_virtual_lines(buf)
   assert_true(vl_missing == nil, "extmarks cleared for now-unavailable file")
+  assert_eq(s.files[1].available, false, "command updates availability while edited")
+  assert_eq(vim.api.nvim_buf_get_changedtick(trace_buf), tick, "refresh does not rewrite the staged buffer")
+  assert_true(vim.deep_equal(vim.api.nvim_win_get_cursor(trace_win), { 2, 2 }), "refresh preserves the trace cursor")
 
   -- Recreate file on disk
   local f2 = io.open(dynamic_file, "w")
   f2:write("print('recreated')\n")
   f2:close()
 
-  unwind.refresh_availability()
+  vim.api.nvim_win_call(trace_win, function() vim.cmd("normal r") end)
   local vl_restored = get_virtual_lines(buf)
   assert_true(vl_restored ~= nil, "extmarks restored after file reappeared")
+  assert_eq(s.files[1].available, true, "sidebar shortcut uses the same refresh")
+  assert_eq(vim.bo[trace_buf].modified, true, "refresh leaves staged edits marked modified")
+  assert_true(vim.deep_equal(vim.api.nvim_buf_get_lines(trace_buf, 0, -1, false), staged), "staged rows are unchanged")
+
+  sidebar.hide()
+  vim.cmd.UnwindRefresh()
+  sidebar.open(s)
+  assert_eq(vim.api.nvim_buf_get_changedtick(trace_buf), tick, "hidden refresh and reopening preserve the staged rows")
+  vim.api.nvim_win_call(sidebar.get_sidebar_win(), function() vim.cmd([[execute "normal \<BS>"]]) end)
+  assert_eq(vim.bo[trace_buf].modified, false, "discard repaints the refreshed view")
+  assert_eq(vim.api.nvim_buf_line_count(trace_buf), 1, "discard restores the latest canonical row")
 
   pcall(vim.api.nvim_buf_delete, buf, { force = true })
   pcall(os.remove, dynamic_file)
+  unwind.clear()
+end
+
+print("--> [Decor Sync 4] Staged rows sync against the pre-refresh filter view...")
+do
+  unwind.setup({ ignore_patterns = { "gains_" }, confirm_sync = false })
+  local s = sessions.create({
+    root = test_root,
+    transient = true,
+    filter_enabled = true,
+    frames = {
+      { file = "gains_first.lua", line = 1 },
+      { file = "gains_second.lua", line = 2 },
+      { file = "loses.lua", line = 3 },
+      { file = "keep.lua", line = 4 },
+      { file = "remove.lua", line = 5 },
+    },
+  })
+  unwind.activate_session(s)
+  unwind.jump_to_frame(2)
+  local trace_buf = trace.get()
+  local rows = vim.api.nvim_buf_get_lines(trace_buf, 0, -1, false)
+  assert_eq(#rows, 3, "initial filter shows loses, keep, remove")
+  vim.api.nvim_buf_set_lines(trace_buf, 0, -1, false, { rows[2], rows[2], rows[1] })
+
+  unwind.config.ignore_patterns = { "loses" }
+  vim.cmd.UnwindRefresh()
+  vim.cmd.UnwindRefresh()
+  assert_eq(#s.frames, 4, "newly visible rows are added to the live filter view")
+  assert_eq(s.frames[s.active_index].file, "keep.lua", "active frame follows its identity across refreshes")
+  assert_eq(s.active_file_index, s.frames[s.active_index].file_index, "active file index matches the moved frame")
+  assert_true(trace.has_unsynced_changes(trace_buf, s), "staged reordering, duplication and deletion still recognized")
+
+  vim.api.nvim_win_call(sidebar.get_sidebar_win(), function() vim.cmd.write() end)
+  local files, uids = {}, {}
+  for _, frame in ipairs(s.raw_frames) do
+    table.insert(files, frame.file)
+    assert_true(not uids[frame.uid], "every synced frame has a distinct UID")
+    uids[frame.uid] = true
+  end
+  assert_true(vim.deep_equal(files, { "gains_first.lua", "gains_second.lua", "keep.lua", "keep.lua", "loses.lua" }),
+    "sync preserves newly visible frames and applies edits exactly once to the original visible rows")
+  assert_eq(#s.frames, 4, "newly hidden frame is retained in raw data")
+  assert_eq(vim.bo[trace_buf].modified, false, "successful sync clears staging")
+  unwind.clear()
+end
+
+print("--> [Decor Sync 5] Returning to a clean buffer repaints deferred rows...")
+do
+  unwind.setup({ ignore_patterns = {}, confirm_sync = false })
+  local s = sessions.create({
+    root = test_root,
+    transient = true,
+    filter_enabled = true,
+    frames = { { file = "filter_this.lua", line = 1 }, { file = "keep_this.lua", line = 2 } },
+  })
+  unwind.activate_session(s)
+  local trace_buf = trace.get()
+  local trace_win = sidebar.get_sidebar_win()
+  vim.api.nvim_win_call(trace_win, function()
+    vim.cmd("let &l:undolevels = &l:undolevels")
+    vim.cmd("normal! dd")
+  end)
+  unwind.config.ignore_patterns = { "filter_this" }
+  vim.cmd.UnwindRefresh()
+  local tick = vim.api.nvim_buf_get_changedtick(trace_buf)
+  vim.api.nvim_win_call(trace_win, function() vim.cmd.undo() end)
+  -- Run the buffer-local redraw when headless execution detects the change.
+  vim.api.nvim_exec_autocmds("BufModifiedSet", { buffer = trace_buf })
+  assert_true(vim.wait(500, function()
+    local rows = vim.api.nvim_buf_get_lines(trace_buf, 0, -1, false)
+    return #rows == 1 and rows[1]:find("keep_this.lua:2", 1, true) ~= nil
+  end), "undo to a clean state repaints from the current filter")
+  assert_true(vim.api.nvim_buf_get_changedtick(trace_buf) > tick, "undo and redraw change buffer text")
+  assert_eq(vim.bo[trace_buf].modified, false, "redraw leaves trace clean")
+  assert_eq(#s.raw_frames, 2, "undo and redraw leave both session frames intact")
   unwind.clear()
 end
 

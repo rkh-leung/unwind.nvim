@@ -2,12 +2,13 @@
 -- Pure filesystem and path manipulation utilities
 
 local M = {}
+local is_windows = vim.fn.has("win32") == 1
 
 --- Check if running on Windows or if path contains Windows drive prefix
 ---@param path? string
 ---@return boolean
 function M.is_windows_path(path)
-  if vim.fn.has("win32") == 1 then
+  if is_windows then
     return true
   end
   if path and path:match("^%a:[/\\]") then
@@ -51,6 +52,9 @@ function M.canonicalize(path)
     return path or ""
   end
   local p = path:gsub("\\", "/")
+  if p:sub(-1) ~= "/" and p:sub(1, 1) ~= "." and not p:find("//", 1, true) and not p:find("/.", 1, true) then
+    return p
+  end
   local is_abs_unix = p:sub(1, 1) == "/"
   local drive, rest = p:match("^([%a]:)/(.*)")
   if drive then

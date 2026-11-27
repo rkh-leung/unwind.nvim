@@ -6,6 +6,7 @@ local M = {}
 local active_win = nil
 local active_buf = nil
 local menu_source_win = nil
+local sidebar_help_win = nil
 
 local input_win = nil
 local input_buf = nil
@@ -25,29 +26,92 @@ function M.is_floating(win)
     return false
   end
   local config = vim.api.nvim_win_get_config(win)
-  return config.relative ~= nil and config.relative ~= ""
+  return config.external == true or (config.relative ~= nil and config.relative ~= "")
 end
 
---- Ensures navigation runs inside a proper source window, closing or switching out of any active float
+--- Move navigation out of the focused float without disturbing other tabs or editable prompts.
 function M.ensure_source_window()
-  if active_win and vim.api.nvim_win_is_valid(active_win) then
+  local cur_win = vim.api.nvim_get_current_win()
+  if cur_win == sidebar_help_win then
+    M.close_sidebar_help()
+  elseif cur_win == active_win then
     M.close()
   end
-  if input_win and vim.api.nvim_win_is_valid(input_win) then
-    M.close_input()
-  end
-  if prompt_win and vim.api.nvim_win_is_valid(prompt_win) then
-    M.close_prompt()
-  end
 
-  local cur_win = vim.api.nvim_get_current_win()
-  if M.is_floating(cur_win) then
-    for _, win in ipairs(vim.api.nvim_list_wins()) do
+  if M.is_floating() then
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
       if vim.api.nvim_win_is_valid(win) and not M.is_floating(win) then
         pcall(vim.api.nvim_set_current_win, win)
         return
       end
     end
+  end
+end
+
+function M.close_sidebar_help()
+  if sidebar_help_win and vim.api.nvim_win_is_valid(sidebar_help_win) then
+    vim.api.nvim_win_close(sidebar_help_win, true)
+  end
+  sidebar_help_win = nil
+end
+
+--- Show the call-trace buffer's shortcuts without adding editable rows.
+---@param shortcuts string[][]
+function M.open_sidebar_help(shortcuts)
+  if sidebar_help_win and vim.api.nvim_win_is_valid(sidebar_help_win) then
+    local same_tab = vim.api.nvim_win_get_tabpage(sidebar_help_win) == vim.api.nvim_get_current_tabpage()
+    M.close_sidebar_help()
+    if same_tab then return end
+  end
+  if vim.o.columns < 10 or vim.o.lines < 5 then
+    vim.notify("Unwind: Terminal window is too small to display shortcuts.", vim.log.levels.WARN)
+    return
+  end
+
+  local lines = {}
+  local width = 0
+  for _, shortcut in ipairs(shortcuts) do
+    local line = string.format(" %-16s %s ", shortcut[1], shortcut[2])
+    table.insert(lines, line)
+    width = math.max(width, #line)
+  end
+
+  width = math.min(width, vim.o.columns - 4)
+  local height = math.min(#lines, vim.o.lines - 4)
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.bo[buf].bufhidden = "wipe"
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.bo[buf].modifiable = false
+
+  local ok, win = pcall(vim.api.nvim_open_win, buf, true, {
+    relative = "editor",
+    width = width,
+    height = height,
+    row = math.floor((vim.o.lines - height - 2) / 2),
+    col = math.floor((vim.o.columns - width - 2) / 2),
+    style = "minimal",
+    border = "rounded",
+    title = " Sidebar shortcuts ",
+    title_pos = "center",
+    footer = " Esc close ",
+  })
+  if not ok or win == 0 or not vim.api.nvim_win_is_valid(win) then
+    if vim.api.nvim_buf_is_valid(buf) then
+      vim.api.nvim_buf_delete(buf, { force = true })
+    end
+    vim.notify("Unwind: Could not open sidebar shortcuts.", vim.log.levels.WARN)
+    return
+  end
+  sidebar_help_win = win
+  vim.wo[win].wrap = true
+  vim.wo[win].linebreak = true
+
+  local ns = vim.api.nvim_create_namespace("unwind_sidebar_help")
+  for idx, shortcut in ipairs(shortcuts) do
+    vim.api.nvim_buf_add_highlight(buf, ns, "Special", idx - 1, 1, #shortcut[1] + 1)
+  end
+  for _, key in ipairs({ "q", "<Esc>", "?" }) do
+    vim.keymap.set("n", key, M.close_sidebar_help, { buffer = buf, silent = true, desc = "Unwind: Close shortcuts" })
   end
 end
 

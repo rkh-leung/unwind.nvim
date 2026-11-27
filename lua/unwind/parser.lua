@@ -39,6 +39,33 @@ function M.compile_path_mappings(mappings)
   return path_util.compile_mappings(mappings)
 end
 
+--- Index exact paths once per resolution batch, including names relative to the editor directory.
+local function loaded_file_paths(opts)
+  if opts.loaded_file_paths then
+    return opts.loaded_file_paths
+  end
+
+  local paths = {}
+  local cwd_prefix = path_util.comparison_key(canonicalize_lexical(vim.fn.getcwd())):gsub("/$", "") .. "/"
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_is_loaded(buf) then
+      local name = vim.api.nvim_buf_get_name(buf)
+      if name ~= "" then
+        local path = path_util.comparison_key(canonicalize_lexical(name))
+        paths[path] = true
+        if path:sub(1, #cwd_prefix) == cwd_prefix then
+          paths[path:sub(#cwd_prefix + 1)] = true
+        end
+      end
+    end
+  end
+
+  if opts.cache or opts.stat_cache then
+    opts.loaded_file_paths = paths
+  end
+  return paths
+end
+
 --- Resolve a stripped subpath against the parent directory of `root` (sibling repos).
 --- Requires at least 2 path segments (`<sibling-repo>/<file>`) and skips filesystem roots.
 ---@param segments string[]
@@ -212,24 +239,13 @@ function M.resolve_and_normalize_path(raw_path, opts)
     return store_cache(display, abs, true, nil)
   end
 
-  -- If buffer already loaded in Neovim matching normalized path or root .. normalized
-  local check_loaded_buf = function(p)
-    local b = vim.fn.bufnr(p)
-    if b ~= -1 and vim.api.nvim_buf_is_valid(b) and vim.api.nvim_buf_is_loaded(b) then
-      return true
-    end
-    return false
-  end
-  local abs_cand = normalized
-  if normalized:sub(1, 1) ~= "/" and not normalized:match("^%a:[/\\]") then
-    abs_cand = canonicalize_lexical(root .. normalized)
-  end
-  if check_loaded_buf(normalized) or check_loaded_buf(abs_cand) then
+  local loaded_paths = loaded_file_paths(opts)
+  if loaded_paths[path_util.comparison_key(normalized)] or loaded_paths[path_util.comparison_key(abs_norm)] then
     local display = normalized
     if is_in_root then
       display = normalized:sub(#root + 1)
     end
-    return store_cache(display, abs_cand, true, nil)
+    return store_cache(display, abs_norm, true, nil)
   end
 
   -- Check language resolvers (e.g. Ruby gems, git gems, stdlib)
@@ -312,11 +328,7 @@ function M.resolve_and_normalize_path(raw_path, opts)
   end
 
   -- If no local match found, return the sanitized path
-  local abs = normalized
-  if normalized:sub(1, 1) ~= "/" and not normalized:match("^%a:[/\\]") then
-    abs = canonicalize_lexical(root .. normalized)
-  end
-  return store_cache(normalized, abs, false, nil)
+  return store_cache(normalized, abs_norm, false, nil)
 end
 
 --- Backwards-compatible normalize_path function

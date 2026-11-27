@@ -8,13 +8,24 @@ local session_actions = require("unwind.session_actions")
 local state = require("unwind.state")
 local text_util = require("unwind.text")
 local navigation = require("unwind.navigation")
+local ui = require("unwind.ui")
 
 local M = {}
 
 local canonical_buf = nil
+local rendered_view = nil
 
 local ns_buffer = vim.api.nvim_create_namespace("unwind_sidebar")
 local ns_active = vim.api.nvim_create_namespace("unwind_sidebar_active")
+
+local function render_width(buf)
+  local width
+  for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+    local win_width = vim.api.nvim_win_get_width(win)
+    width = width and math.min(width, win_width) or win_width
+  end
+  return width
+end
 
 --- Set up syntax highlights
 local function setup_highlights()
@@ -23,6 +34,26 @@ local function setup_highlights()
   vim.api.nvim_set_hl(0, "UnwindSidebarHeader", { default = true, link = "Title" })
   vim.api.nvim_set_hl(0, "UnwindSidebarMuted", { default = true, link = "Comment" })
   vim.api.nvim_set_hl(0, "UnwindSidebarAnnotated", { default = true, link = "Special" })
+end
+
+local function can_close_view(buf, keep_staged)
+  local session = state.current()
+  if not session or #vim.fn.win_findbuf(buf) > 1 or not M.has_unsynced_changes(buf, session) then
+    return true
+  end
+
+  local buttons = "&Sync\n&Discard\n&Cancel"
+  if keep_staged then
+    buttons = buttons .. "\n&Keep staged"
+  end
+  local choice = vim.fn.confirm("Call trace has staged edits.", buttons, keep_staged and 4 or 1)
+  if choice == 1 then
+    return M.synchronize(buf, session, { skip_confirm = true })
+  elseif choice == 2 then
+    M.render(session, buf)
+    return true
+  end
+  return keep_staged and choice == 4
 end
 
 --- Return the existing canonical unwind buffer if already created, without allocating a new one
@@ -85,22 +116,51 @@ function M.get_or_create()
       if vim.v.cmdbang == 1 then
         return
       end
-      local cur_sess = state.current()
-      if cur_sess and M.has_unsynced_changes(buf, cur_sess) then
-        local choice = vim.fn.confirm("Call trace has unsynchronized changes. Synchronize before closing?", "&Yes\n&No\n&Cancel", 1)
-        if choice == 1 then
-          -- Yes: sync without duplicate confirm prompt
-          M.synchronize(buf, cur_sess, { skip_confirm = true })
-          -- If sync failed the buffer remains modified which will prevent the quit naturally
-        elseif choice == 2 then
-          -- No: discard edits, re-render and allow quit
-          vim.bo[buf].modified = false
-          M.render(cur_sess, buf)
-        else
-          -- Cancel: keep buffer modified so Neovim's built-in unsaved buffer check blocks quit
-          vim.bo[buf].modified = true
-        end
+      if not can_close_view(buf) then
+        error("Unwind: Closing the trace was cancelled.", 0)
       end
+    end,
+  })
+
+  vim.api.nvim_create_autocmd("WinResized", {
+    group = augroup,
+    callback = function()
+      local view = rendered_view
+      if not view or view.buf ~= buf or view.session ~= state.current() or vim.bo[buf].modified then
+        return
+      end
+      local width = render_width(buf)
+      if width and width ~= view.width then
+        M.render(view.session, buf)
+      end
+    end,
+  })
+
+  vim.api.nvim_create_autocmd("BufModifiedSet", {
+    group = augroup,
+    buffer = buf,
+    callback = function()
+      local view = rendered_view
+      if view and view.refresh_pending and not vim.bo[buf].modified then
+        vim.schedule(function()
+          if rendered_view == view and vim.api.nvim_buf_is_valid(buf) and not vim.bo[buf].modified
+            and state.current() == view.session
+          then
+            M.render(view.session, buf)
+          end
+        end)
+      end
+    end,
+  })
+
+  vim.api.nvim_create_autocmd("BufWipeout", {
+    group = augroup,
+    buffer = buf,
+    callback = function()
+      if rendered_view and rendered_view.buf == buf then
+        rendered_view = nil
+      end
+      vim.api.nvim_del_augroup_by_id(augroup)
     end,
   })
 
@@ -115,13 +175,16 @@ function M.configure_window(win)
   if not win or not vim.api.nvim_win_is_valid(win) then
     return
   end
-  vim.wo[win].conceallevel = 3
-  vim.wo[win].concealcursor = "nvic"
-  vim.wo[win].number = false
-  vim.wo[win].relativenumber = false
-  vim.wo[win].signcolumn = "no"
-  vim.wo[win].wrap = false
-  vim.wo[win].cursorline = false
+  local options = vim.wo[win][0]
+  options.conceallevel = 3
+  options.concealcursor = "nvic"
+  options.number = false
+  options.relativenumber = false
+  options.signcolumn = "no"
+  options.foldcolumn = "0"
+  options.statuscolumn = ""
+  options.wrap = false
+  options.cursorline = false
 end
 
 --- Format a single canonical line for a frame
@@ -144,33 +207,74 @@ function M.format_frame_line(frame, idx, session, win_width)
   local has_note = frame.note ~= nil and frame.note ~= ""
   local marker = has_note and "●" or " "
   local num_str = string.format("%2d", idx)
-  local loc_str = string.format("%s:%d", vim.fs.basename(frame.file or frame.path or ""), frame.line or 1)
-  local status_str
-  if not is_avail then
-    status_str = "N/A"
-  elseif frame.method and frame.method ~= "" then
-    status_str = frame.method
-  else
-    status_str = loc_str
-    loc_str = ""
-  end
-
-  local strwidth = vim.api.nvim_strwidth or function(s) return #s end
+  local prefix = string.format(" %s%s ", marker, num_str)
+  local basename = vim.fn.strtrans(vim.fs.basename(frame.file or frame.path or ""))
+  local line_number = string.format(":%d", frame.line or 1)
+  local status = is_avail and vim.fn.strtrans(frame.method or "") or "N/A"
+  local strwidth = vim.api.nvim_strwidth
   win_width = win_width or 36
 
-  local line_body
-  if loc_str ~= "" then
-    local base_w = strwidth(string.format(" %s%s   %s", marker, num_str, loc_str))
-    if base_w + strwidth(status_str) > win_width and win_width > 12 then
-      local max_status_w = math.max(4, win_width - strwidth(num_str) - strwidth(loc_str) - 8)
-      status_str = text_util.truncate_display(status_str, max_status_w)
-    end
-    line_body = string.format(" %s%s %s  %s", marker, num_str, status_str, loc_str)
-  else
-    line_body = string.format(" %s%s %s", marker, num_str, status_str)
+  local width = win_width - strwidth(line_number)
+  if width < strwidth(prefix) then
+    prefix = ""
   end
+  width = width - strwidth(prefix)
 
-  return string.format("^%d %s", uid, line_body)
+  -- Reserve the line suffix first, then share the remaining cells between the filename and method.
+  local basename_width = strwidth(basename)
+  local filename_budget = math.min(basename_width, math.ceil(width * 2 / 3))
+  local status_budget = width - filename_budget - 2
+  status = text_util.truncate_display(status, status_budget)
+  if status ~= "" then
+    status = status .. "  "
+  end
+  width = width - strwidth(status)
+
+  if basename_width > width then
+    local ellipsis = "…"
+    basename = width >= strwidth(ellipsis)
+      and text_util.truncate_display(basename, width - strwidth(ellipsis)) .. ellipsis
+      or ""
+  end
+  if strwidth(line_number) > win_width then
+    line_number = line_number:sub(2)
+  end
+  return string.format("^%d %s%s%s%s", uid, prefix, status, basename, line_number)
+end
+
+--- Whether the trace buffer still contains staged edits for this session.
+function M.has_staged_edits(session)
+  local buf = M.get()
+  return buf ~= nil and rendered_view ~= nil and rendered_view.buf == buf
+    and rendered_view.session == session and vim.bo[buf].modified
+end
+
+--- Require staged rows to be resolved before another operation changes the same session.
+function M.allow_session_update(session)
+  if session and M.has_staged_edits(session) then
+    vim.notify("Unwind: Press = in the trace to sync edits or <BS> to discard them first.", vim.log.levels.WARN)
+    return false
+  end
+  return true
+end
+
+--- Defer repainting until the user has finished editing the trace.
+function M.defer_refresh_if_editing(session)
+  if not M.has_staged_edits(session) then
+    return false
+  end
+  rendered_view.refresh_pending = true
+  return true
+end
+
+local function editing_frames(buf, session)
+  -- The editable rows still refer to the projection from before a deferred refresh.
+  if rendered_view and rendered_view.buf == buf and rendered_view.session == session
+    and (vim.bo[buf].modified or rendered_view.refresh_pending)
+  then
+    return rendered_view.frames
+  end
+  return session.frames or {}
 end
 
 --- Check if the unwind buffer has unsynchronized changes
@@ -198,7 +302,7 @@ function M.has_unsynced_changes(buf, session)
     end
   end
 
-  local frames = session.frames or {}
+  local frames = editing_frames(buf, session)
   if #non_blank_lines ~= #frames then
     return true
   end
@@ -237,35 +341,46 @@ function M.render(session, target_buf, target_win)
   vim.bo[buf].modifiable = true
   vim.api.nvim_buf_clear_namespace(buf, ns_buffer, 0, -1)
 
-  local win = target_win
-  if not win or not vim.api.nvim_win_is_valid(win) then
-    for _, w in ipairs(vim.api.nvim_list_wins()) do
-      if vim.api.nvim_win_is_valid(w) and vim.api.nvim_win_get_buf(w) == buf then
-        win = w
-        break
-      end
-    end
-  end
-
-  local win_width = 36
-  if win and vim.api.nvim_win_is_valid(win) then
-    win_width = vim.api.nvim_win_get_width(win)
-    M.configure_window(win)
-  end
+  local win_width = render_width(buf) or 36
 
   local frames = session.frames or {}
   local lines = {}
 
   if #frames == 0 then
     table.insert(lines, "")
+    vim.api.nvim_buf_clear_namespace(buf, ns_active, 0, -1)
   else
     for idx, f in ipairs(frames) do
       table.insert(lines, M.format_frame_line(f, idx, session, win_width))
     end
   end
 
-  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  local undo_levels
+  if rendered_view and rendered_view.buf == buf and rendered_view.session ~= session then
+    -- The shared buffer belongs to a different session now. Its old rows cannot be undone into this one.
+    undo_levels = vim.bo[buf].undolevels
+    vim.bo[buf].undolevels = -1
+  end
+  if undo_levels or not vim.deep_equal(vim.api.nvim_buf_get_lines(buf, 0, -1, false), lines) then
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  end
+  if undo_levels then
+    vim.bo[buf].undolevels = undo_levels
+  end
   vim.bo[buf].modified = false
+  if buf == canonical_buf then
+    rendered_view = { buf = buf, session = session, frames = frames, width = win_width }
+  end
+
+  if #frames == 0 then
+    local message = session.filter_enabled and #(session.raw_frames or {}) > 0
+      and " No frames match the filter"
+      or " No frames yet"
+    vim.api.nvim_buf_set_extmark(buf, ns_buffer, 0, 0, {
+      virt_text = { { message, "UnwindSidebarMuted" } },
+      virt_text_pos = "eol",
+    })
+  end
 
   -- Apply syntax highlights and conceal ^<uid> prefix via extmarks
   for idx, f in ipairs(frames) do
@@ -299,10 +414,25 @@ function M.render(session, target_buf, target_win)
   end
 
   -- Update chrome (winbar and statusline)
-  M.update_chrome(session, win)
+  for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+    M.configure_window(win)
+  end
 
   -- Update active frame highlight and cursor
-  M.set_active(session, session.active_index or 1, buf, win)
+  M.set_active(session, session.active_index or 1, buf, target_win)
+end
+
+function M.update_view_chrome(session, buf)
+  for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+    M.update_chrome(session, win)
+  end
+end
+
+function M.clear_view()
+  local buf = M.get()
+  if buf and vim.api.nvim_buf_is_loaded(buf) then
+    M.render({}, buf)
+  end
 end
 
 --- Update winbar and statusline for window
@@ -315,27 +445,24 @@ function M.update_chrome(session, win)
 
   local title = (session.name or "Untitled"):gsub("%%", "%%%%")
   local filter_str = session.filter_enabled and " [filtered]" or ""
-  local buf = vim.api.nvim_win_get_buf(win)
-  local mod_str = (buf and vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].modified) and " [+]" or ""
-
-  local winbar_text = string.format(" Unwind: %s%s%s", title, filter_str, mod_str)
+  local winbar_text = string.format(
+    " %%<Unwind: %s%s%%=%%{&modified ? '[+]  ' : ''}%%#UnwindSidebarMuted#? keys ",
+    title,
+    filter_str
+  )
   pcall(function() vim.wo[win].winbar = winbar_text end)
 
-  local status_text
   local frames = session.frames or {}
+  local count = "0 frames"
+  local clean_hint = "o/O add  = sync"
   if #frames > 0 and session.active_index and session.active_index > 0 and frames[session.active_index] then
-    local act_frame = frames[session.active_index]
-    local safe_file = (act_frame.file or act_frame.path or ""):gsub("%%", "%%%%")
-    status_text = string.format(
-      " %d/%d %s:%d  = sync%%<  <CR> open  o/O add  q close%%=",
-      session.active_index,
-      #frames,
-      safe_file,
-      act_frame.line or 1
-    )
-  else
-    status_text = " = sync%%<  o/O add  q close%%="
+    count = string.format("%d/%d", session.active_index, #frames)
+    clean_hint = "Enter open  = sync"
+  elseif #frames > 0 then
+    count = string.format("%d frames", #frames)
+    clean_hint = "Enter open  = sync"
   end
+  local status_text = string.format(" %s%%=%%< %%{&modified ? '= sync  BS discard' : '%s'} ", count, clean_hint)
   pcall(function() vim.wo[win].statusline = status_text end)
 end
 
@@ -350,6 +477,11 @@ function M.set_active(session, index, target_buf, target_win)
     return
   end
 
+  M.update_view_chrome(session, buf)
+  if vim.bo[buf].modified or (rendered_view and rendered_view.buf == buf and rendered_view.refresh_pending) then
+    return
+  end
+
   local frames = session.frames or {}
   if #frames == 0 then
     return
@@ -358,21 +490,11 @@ function M.set_active(session, index, target_buf, target_win)
   index = math.max(1, math.min(index or 1, #frames))
   local target_buf_line = index - 1 -- 0-indexed line
 
-  local win = target_win
-  if not win or not vim.api.nvim_win_is_valid(win) then
-    for _, w in ipairs(vim.api.nvim_list_wins()) do
-      if vim.api.nvim_win_is_valid(w) and vim.api.nvim_win_get_buf(w) == buf then
-        win = w
-        break
-      end
-    end
-  end
-
-  if win and vim.api.nvim_win_is_valid(win) then
-    local max_line = vim.api.nvim_buf_line_count(buf)
-    local cur_target = math.min(target_buf_line + 1, max_line)
-    pcall(vim.api.nvim_win_set_cursor, win, { cur_target, 0 })
-    M.update_chrome(session, win)
+  local win = target_win or vim.fn.bufwinid(buf)
+  if win ~= -1 and vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == buf
+    and vim.api.nvim_win_get_tabpage(win) == vim.api.nvim_get_current_tabpage()
+  then
+    pcall(vim.api.nvim_win_set_cursor, win, { index, 0 })
   end
 
   vim.api.nvim_buf_clear_namespace(buf, ns_active, 0, -1)
@@ -451,12 +573,17 @@ function M.synchronize(buf, session, opts)
   if not buf or not vim.api.nvim_buf_is_valid(buf) or not session then
     return false
   end
+  if rendered_view and rendered_view.buf == buf and rendered_view.session ~= session then
+    vim.notify("Unwind: The trace rows belong to a different session.", vim.log.levels.WARN)
+    return false
+  end
 
   sessions.ensure_uids(session.raw_frames)
   sessions.ensure_uids(session.frames)
 
   local unwind = require("unwind")
   local config = unwind.config or {}
+  local original_frames = editing_frames(buf, session)
 
   -- 1. Build lookup map uid_to_raw from session.raw_frames and track seen_uids
   local uid_to_raw = {}
@@ -524,19 +651,32 @@ function M.synchronize(buf, session, opts)
   end
 
   -- Detect removed frames (uid missing from seen_uids)
-  for _, vf in ipairs(session.frames or {}) do
+  for _, vf in ipairs(original_frames) do
     if vf.uid and not seen_uids[vf.uid] then
       local desc = (vf.method and vf.method ~= "") and vf.method or (vf.file or vf.path or "")
       table.insert(actions_summary, string.format("Delete: %s:%d", desc, vf.line or 1))
     end
   end
 
-  -- Check reordering
+  -- Compare the relative order of retained rows so deletions and additions do not count as moves.
+  local original_positions = {}
+  local retained_index = 0
+  for _, frame in ipairs(original_frames) do
+    if seen_uids[frame.uid] then
+      retained_index = retained_index + 1
+      original_positions[frame.uid] = retained_index
+    end
+  end
+
   local reordered_count = 0
-  for idx, vf in ipairs(session.frames or {}) do
-    local new_f = reconciled_visible_frames[idx]
-    if new_f and new_f.uid ~= vf.uid then
-      reordered_count = reordered_count + 1
+  retained_index = 0
+  for _, frame in ipairs(reconciled_visible_frames) do
+    local original_position = original_positions[frame.uid]
+    if original_position then
+      retained_index = retained_index + 1
+      if original_position ~= retained_index then
+        reordered_count = reordered_count + 1
+      end
     end
   end
   if reordered_count > 0 then
@@ -545,7 +685,7 @@ function M.synchronize(buf, session, opts)
 
   -- 4. If no semantic changes exist
   local has_semantic_changes = (#actions_summary > 0)
-    or (#reconciled_visible_frames ~= #(session.frames or {}))
+    or (#reconciled_visible_frames ~= #original_frames)
 
   if not has_semantic_changes then
     vim.bo[buf].modified = false
@@ -561,7 +701,7 @@ function M.synchronize(buf, session, opts)
       table.insert(prompt_lines, "  • " .. act)
     end
     local msg = table.concat(prompt_lines, "\n")
-    local choice = vim.fn.confirm(msg, "&Yes\n&No\n&Cancel", 1)
+    local choice = vim.fn.confirm(msg, "&Sync\n&Discard\n&Cancel", 1)
     if choice == 1 then
       -- proceed
     elseif choice == 2 then
@@ -581,7 +721,7 @@ function M.synchronize(buf, session, opts)
   local reconciled_raw_frames = {}
   if session.filter_enabled then
     local visible_uids_initial = {}
-    for _, f in ipairs(session.frames or {}) do
+    for _, f in ipairs(original_frames) do
       if f.uid then
         visible_uids_initial[f.uid] = true
       end
@@ -615,44 +755,50 @@ function M.synchronize(buf, session, opts)
   end
 
   vim.bo[buf].modified = false
+  session_actions.refresh_active_presentation(session, true)
   M.render(session, buf)
-  session_actions.refresh_active_presentation(session)
   return true
 end
 
 --- Set up keymaps for the unwind buffer
 ---@param buf integer
 function M.setup_keymaps(buf)
-  local key_opts = { noremap = true, silent = true, buffer = buf }
+  local shortcuts = {}
+
+  local function bind(lhs, label, desc, action, needs_clean_buffer)
+    for _, key in ipairs(type(lhs) == "table" and lhs or { lhs }) do
+      vim.keymap.set("n", key, function()
+        if needs_clean_buffer and (vim.bo[buf].modified or (rendered_view and rendered_view.refresh_pending)) then
+          vim.notify("Unwind: Press = to sync edits or <BS> to discard them.", vim.log.levels.WARN)
+          return
+        end
+        action()
+      end, { silent = true, buffer = buf, desc = "Unwind: " .. desc })
+    end
+    table.insert(shortcuts, { label, desc })
+  end
 
   local function get_active_session()
     return state.current()
   end
 
-  -- = : Synchronize staged buffer edits to session
-  vim.keymap.set("n", "=", function()
+  bind("=", "= / :w", "Synchronize staged edits", function()
     local s = get_active_session()
     if s then
       M.synchronize(buf, s)
     end
-  end, key_opts)
+  end)
 
-  -- <BS> : Reset/discard unsynchronized buffer edits back to current session state
-  vim.keymap.set("n", "<BS>", function()
+  bind("<BS>", "Backspace", "Discard staged edits", function()
     local s = get_active_session()
     if s then
       M.render(s, buf)
     end
-  end, key_opts)
+  end)
 
-  -- <CR> : Jump to frame under cursor
-  vim.keymap.set("n", "<CR>", function()
+  bind("<CR>", "Enter", "Open selected frame", function()
     local s = get_active_session()
     if not s then
-      return
-    end
-    if M.has_unsynced_changes(buf, s) then
-      vim.notify("Unwind: Buffer has unsynchronized edits. Press '=' to sync first.", vim.log.levels.WARN)
       return
     end
     local cursor = vim.api.nvim_win_get_cursor(0)
@@ -660,24 +806,23 @@ function M.setup_keymaps(buf)
     if s.frames and line_idx >= 1 and line_idx <= #s.frames then
       navigation.jump_to_frame(s, line_idx)
     end
-  end, key_opts)
+  end, true)
 
-  -- o : Insert source window's cursor location AFTER frame under cursor
-  vim.keymap.set("n", "o", function()
-    local cursor = vim.api.nvim_win_get_cursor(0)
-    local frame_idx = cursor[1]
-    require("unwind").add_current_location({ index = frame_idx + 1 })
-  end, key_opts)
+  bind("o", "o", "Add source location after frame", function()
+    local session = get_active_session()
+    local index = vim.api.nvim_win_get_cursor(0)[1]
+    local frame = session and session.frames and session.frames[index]
+    require("unwind").add_current_location({ index = (frame and (frame.raw_index or index) or 0) + 1 })
+  end, true)
 
-  -- O : Insert source window's cursor location BEFORE frame under cursor
-  vim.keymap.set("n", "O", function()
-    local cursor = vim.api.nvim_win_get_cursor(0)
-    local frame_idx = cursor[1]
-    require("unwind").add_current_location({ index = frame_idx })
-  end, key_opts)
+  bind("O", "O", "Add source location before frame", function()
+    local session = get_active_session()
+    local index = vim.api.nvim_win_get_cursor(0)[1]
+    local frame = session and session.frames and session.frames[index]
+    require("unwind").add_current_location({ index = frame and (frame.raw_index or index) or 1 })
+  end, true)
 
-  -- a : Annotate frame under cursor
-  vim.keymap.set("n", "a", function()
+  bind("a", "a", "Annotate selected frame", function()
     local s = get_active_session()
     if not s then
       return
@@ -687,10 +832,9 @@ function M.setup_keymaps(buf)
     if s.frames and frame_idx >= 1 and frame_idx <= #s.frames then
       require("unwind").annotate(frame_idx, s)
     end
-  end, key_opts)
+  end, true)
 
-  -- e : Replace frame under cursor with source window's cursor location
-  vim.keymap.set("n", "e", function()
+  bind("e", "e", "Replace frame with source location", function()
     local s = get_active_session()
     if not s then
       return
@@ -700,52 +844,34 @@ function M.setup_keymaps(buf)
     if s.frames and frame_idx >= 1 and frame_idx <= #s.frames then
       require("unwind").replace_frame_in_session(s, frame_idx)
     end
-  end, key_opts)
+  end, true)
 
-  -- s : Save session to disk
-  vim.keymap.set("n", "s", function()
+  bind("s", "s", "Save session", function()
     local s = get_active_session()
     if s then
       require("unwind").prompt_save_session(s)
     end
-  end, key_opts)
+  end, true)
 
-  -- r : Refresh file availability
-  vim.keymap.set("n", "r", function()
+  bind("r", "r", "Refresh file availability", function()
     require("unwind").refresh_availability()
-  end, key_opts)
+  end)
 
-  -- E : Export session to Markdown
-  vim.keymap.set("n", "E", function()
+  bind("E", "E", "Export session to Markdown", function()
     local s = get_active_session()
     require("unwind").export(s)
-  end, key_opts)
+  end)
 
-  -- / or <leader>f : Open fuzzy finder
-  vim.keymap.set("n", "/", function()
+  bind({ "/", "<leader>f" }, "/ or <leader>f", "Search frames", function()
     require("unwind").search()
-  end, key_opts)
+  end, true)
 
-  vim.keymap.set("n", "<leader>f", function()
-    require("unwind").search()
-  end, key_opts)
+  table.insert(shortcuts, { "dd", "Stage frame removal" })
+  table.insert(shortcuts, { "yyp", "Stage frame duplication" })
 
-  -- q : Close window (triggers unsynchronized-changes guard)
-  vim.keymap.set("n", "q", function()
-    local s = get_active_session()
-    if s and M.has_unsynced_changes(buf, s) then
-      local choice = vim.fn.confirm("Call trace has unsynchronized changes. Synchronize before closing?", "&Yes\n&No\n&Cancel", 1)
-      if choice == 1 then
-        local ok = M.synchronize(buf, s, { skip_confirm = true })
-        if not ok then
-          return
-        end
-      elseif choice == 2 then
-        vim.bo[buf].modified = false
-        M.render(s, buf)
-      else
-        return
-      end
+  bind("q", "q", "Close trace window", function()
+    if not can_close_view(buf, true) then
+      return
     end
 
     local sidebar = require("unwind.sidebar")
@@ -759,14 +885,13 @@ function M.setup_keymaps(buf)
         pcall(vim.api.nvim_set_current_win, src)
       end
     else
-      local win_count = #vim.api.nvim_list_wins()
-      if win_count > 1 then
-        pcall(vim.cmd, "close")
-      else
-        pcall(vim.cmd, "buffer #")
-      end
+      sidebar.close_view(cur_win)
     end
-  end, key_opts)
+  end)
+
+  vim.keymap.set("n", "?", function()
+    ui.open_sidebar_help(shortcuts)
+  end, { silent = true, buffer = buf, desc = "Unwind: Show sidebar shortcuts" })
 end
 
 return M

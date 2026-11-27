@@ -24,6 +24,11 @@ do
   assert_eq(path.canonicalize("/foo/bar/../../baz"), "/baz")
   assert_eq(path.canonicalize("C:\\foo\\bar\\..\\baz"), "C:/foo/baz")
   assert_eq(path.canonicalize("foo/bar/"), "foo/bar")
+  assert_eq(path.canonicalize("src/main.lua"), "src/main.lua")
+  assert_eq(path.canonicalize("C:\\src\\main.lua"), "C:/src/main.lua")
+  assert_eq(path.canonicalize("./src//.hidden.lua"), "src/.hidden.lua")
+  assert_eq(path.canonicalize("src/.."), ".")
+  assert_eq(path.is_absolute("src/main.lua"), false)
 end
 
 print("--> [Path Spec 2] Workspace containment...")

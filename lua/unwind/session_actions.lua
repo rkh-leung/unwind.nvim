@@ -88,11 +88,17 @@ function M.rebuild_derived(session, config, root, force)
   session.frames = collected.frames
   session.files = collected.files
 
+  local resolution_opts = {
+    root = root,
+    compiled_mappings = parser.compile_path_mappings(config.path_mappings),
+    stat_cache = {},
+  }
   for _, f_entry in ipairs(session.files) do
     local is_avail, resolved = navigation.check_file_availability(
       f_entry.resolved_path or f_entry.file,
       root,
-      config.path_mappings
+      config.path_mappings,
+      resolution_opts
     )
     f_entry.available = is_avail
     f_entry.canonical_resolved = resolved
@@ -221,10 +227,13 @@ end
 --- If the active frame's file is loaded in a buffer, refreshes virtual lines to match current depth/total.
 --- If missing or invalid, clears virtual lines without creating dummy buffers.
 ---@param session table
-function M.refresh_active_presentation(session)
+---@param trace_already_rendered? boolean
+function M.refresh_active_presentation(session, trace_already_rendered)
   if not session or not session.frames or #session.frames == 0 then
     decorator.clear()
-    get_sidebar().render(session)
+    if not trace_already_rendered then
+      get_sidebar().render(session)
+    end
     return
   end
 
@@ -234,8 +243,9 @@ function M.refresh_active_presentation(session)
     session.active_index = idx
   end
 
-  get_sidebar().render(session)
-  get_sidebar().set_active(session, idx)
+  if not trace_already_rendered then
+    get_sidebar().render(session)
+  end
 
   local frame = session.frames[idx]
   if not frame then
@@ -396,12 +406,23 @@ function M.replace_frames_in_session(session, new_raw_frames, saved_sessions, co
   if not session then
     return false, "No session"
   end
+  local active_frame = (session.frames or {})[session.active_index]
   local ok, err = sessions.replace_frames(session, new_raw_frames, saved_sessions)
   if not ok then
     return false, err
   end
   M.rebuild_derived(session, config)
-  M.refresh_active_presentation(session)
+  if #session.frames == 0 then
+    session.active_index = 0
+    session.active_file_index = 0
+  elseif active_frame then
+    for idx, frame in ipairs(session.frames) do
+      if frame.uid == active_frame.uid then
+        session.active_index = idx
+        break
+      end
+    end
+  end
   return true, nil
 end
 
@@ -571,34 +592,19 @@ function M.refresh_availability(session, config)
     ruby_resolver.invalidate(root)
   end
 
-  local stat_cache = {}
-  local path_cache = {}
-  local compiled_mappings = config.path_mappings and parser.compile_path_mappings(config.path_mappings) or nil
-  local norm_opts = {
-    root = root,
-    compiled_mappings = compiled_mappings,
-    cache = path_cache,
-    stat_cache = stat_cache,
-  }
-
-  for _, f in ipairs(session.raw_frames or {}) do
-    local orig_path = f.path or f.file
-    local display, resolved, navigable, metadata = parser.resolve_and_normalize_path(orig_path, norm_opts)
-    f.file = display
-    f.resolved_path = resolved
-    f.navigable = navigable
-    if metadata then
-      f.external = metadata.external
-      f.source_kind = metadata.source_kind
-      f.resolution = metadata.resolution
-    else
-      f.external = nil
-      f.source_kind = nil
-      f.resolution = nil
+  local active_frame = (session.frames or {})[session.active_index]
+  M.rebuild_derived(session, config, root, true)
+  if #(session.frames or {}) == 0 then
+    session.active_index = 0
+    session.active_file_index = 0
+  elseif active_frame then
+    for idx, frame in ipairs(session.frames) do
+      if frame == active_frame then
+        session.active_index = idx
+        break
+      end
     end
   end
-
-  M.rebuild_derived(session, config, root, true)
   M.refresh_active_presentation(session)
   vim.notify("Unwind: Refreshed file availability.", vim.log.levels.INFO)
 end

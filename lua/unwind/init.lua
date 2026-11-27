@@ -7,6 +7,7 @@ local decorator = require("unwind.decorator")
 local ui = require("unwind.ui")
 local sessions = require("unwind.sessions")
 local sidebar = require("unwind.sidebar")
+local trace = require("unwind.buffer")
 local events = require("unwind.events")
 local state = require("unwind.state")
 local navigation = require("unwind.navigation")
@@ -170,13 +171,16 @@ end
 
 --- Clear active session presentation and state
 function M.clear()
+  if not trace.allow_session_update(state.current()) then return end
   decorator.clear()
+  ui.close_sidebar_help()
   ui.close()
   ui.close_input()
   ui.close_prompt()
-  sidebar.hide()
+  sidebar.hide_all()
 
   state.set_current(nil)
+  trace.clear_view()
   vim.notify("Unwind: Cleared stacktrace state and diagnostics.", vim.log.levels.INFO)
 end
 
@@ -255,12 +259,14 @@ end
 
 --- Re-apply collection and update active session with current filter setting
 function M.reapply_filter()
+  if not trace.allow_session_update(state.current()) then return end
   session_actions.reapply_filter(state.current(), M.config)
 end
 
 --- Toggle vendor / library filtering for active session
 function M.toggle_filter()
   local current_session = state.current()
+  if not trace.allow_session_update(current_session) then return end
   local root = current_session and current_session.root or state.get_root()
   local saved_sessions = state.ensure_sessions_loaded(root)
   session_actions.toggle_filter(current_session, saved_sessions, M.config)
@@ -270,6 +276,8 @@ end
 ---@param session table
 function M.activate_session(session)
   if not session then return end
+  local current = state.current()
+  if session ~= current and not trace.allow_session_update(current) then return false end
   state.set_current(session)
   if session.root then
     state.ensure_sessions_loaded(session.root)
@@ -298,12 +306,15 @@ end
 ---@param text string
 ---@return table|nil session
 function M.ingest(text)
+  if not trace.allow_session_update(state.current()) then return end
   local was_sidebar_open = sidebar.is_open()
   return ingest.from_text(text, M.config, state, function(sess)
     state.set_current(sess)
     M.rebuild_derived(sess)
     if was_sidebar_open then
       sidebar.open(sess, get_sidebar_callbacks(sess))
+    else
+      sidebar.render(sess)
     end
     events.emit("session_activated", sess)
 
@@ -324,6 +335,7 @@ end
 --- Ingest stacktrace from clipboard register '+'
 ---@return table|nil session
 function M.ingest_clipboard()
+  if not trace.allow_session_update(state.current()) then return end
   return ingest.from_clipboard(M.config, state, function(sess)
     M.activate_session(sess)
   end)
@@ -333,6 +345,7 @@ end
 ---@param line1 number
 ---@param line2 number
 function M.ingest_range(line1, line2)
+  if not trace.allow_session_update(state.current()) then return end
   return ingest.from_range(line1, line2, M.config, state, function(sess)
     M.activate_session(sess)
   end)
@@ -340,6 +353,7 @@ end
 
 --- Ingest stacktrace from visual selection range
 function M.ingest_selection()
+  if not trace.allow_session_update(state.current()) then return end
   return ingest.from_selection(M.config, state, function(sess)
     M.activate_session(sess)
   end)
@@ -363,6 +377,7 @@ end
 --- Ingest stacktrace from a file path
 ---@param filepath string
 function M.ingest_file(filepath)
+  if not trace.allow_session_update(state.current()) then return end
   return ingest.from_file(filepath, M.config, state, function(sess)
     M.activate_session(sess)
   end)
@@ -370,6 +385,7 @@ end
 
 --- Open an interactive floating scratchpad to paste/type a stacktrace
 function M.open_input()
+  if not trace.allow_session_update(state.current()) then return end
   ui.open_input(function(text)
     M.ingest(text)
   end)
@@ -386,7 +402,7 @@ function M.unwind(arg)
 end
 
 --- Create a new empty untitled session and open sidebar
----@return table session
+---@return table? session
 function M.new_session()
   local root = state.get_root()
   local session = sessions.create({
@@ -394,8 +410,7 @@ function M.new_session()
     name = nil,
     transient = true,
   })
-  M.activate_session(session)
-  return session
+  if M.activate_session(session) ~= false then return session end
 end
 
 --- Annotate a frame in the active session (prompts user for annotation note)
@@ -403,6 +418,7 @@ end
 ---@param session? table Target session (defaults to state.current())
 function M.annotate(frame_idx, session)
   session = session or state.current()
+  if not trace.allow_session_update(session) then return end
   if not session or not session.frames or #session.frames == 0 then
     vim.notify("Unwind: No active frames to annotate.", vim.log.levels.WARN)
     return
@@ -423,7 +439,7 @@ function M.annotate(frame_idx, session)
 
   ui.prompt_input("Annotate frame", current_note, function(input_text)
     -- Finding 3: Abort if target session is no longer active
-    if state.current() ~= session then
+    if state.current() ~= session or not trace.allow_session_update(session) then
       return
     end
 
@@ -437,15 +453,17 @@ end
 --- Prompt for session name and save working session
 ---@param session table
 function M.prompt_save_session(session)
+  if not trace.allow_session_update(session) then return end
   local root = session and session.root or state.get_root()
   local saved_sessions = state.ensure_sessions_loaded(root)
   ui.prompt_input("Save session as", session.name or "Session 1", function(name)
+    if not trace.allow_session_update(session) then return end
     local ok, err = sessions.save_working(session, name, saved_sessions, root)
     if not ok then
       vim.notify("Unwind: " .. tostring(err), vim.log.levels.ERROR)
     else
       vim.notify("Unwind: Saved session '" .. session.name .. "'.", vim.log.levels.INFO)
-      sidebar.render(session)
+      if session == state.current() then sidebar.render(session) end
     end
   end)
 end
@@ -453,6 +471,7 @@ end
 --- Add current source location to active session
 ---@param opts? { position?: "after_active"|"before_active"|"end", index?: number }
 function M.add_current_location(opts)
+  if not trace.allow_session_update(state.current()) then return end
   opts = opts or {}
   ui.ensure_source_window()
   sidebar.ensure_source_window()
@@ -589,7 +608,7 @@ end
 --- Open persistent session manager menu
 function M.menu()
   local root = state.get_root()
-  state.ensure_sessions_loaded(root)
+  local saved_sessions = state.ensure_sessions_loaded(root)
 
   local items = {}
   table.insert(items, { type = "new_session" })
@@ -623,9 +642,9 @@ function M.menu()
     table.insert(items, { type = "blank" })
   end
 
-  if #state.raw.sessions > 0 then
+  if #saved_sessions > 0 then
     table.insert(items, { type = "separator", text = "Saved Sessions" })
-    for _, s in ipairs(state.raw.sessions) do
+    for _, s in ipairs(saved_sessions) do
       local total_count = s.raw_frames and #s.raw_frames or 0
       local project_count = sessions.get_project_frame_count(s, root, M.config.ignore_patterns)
       local sz, is_exact = sessions.get_size(s)
@@ -666,27 +685,29 @@ function M.menu()
     end,
     on_rename = function(target_session)
       ui.prompt_input("Rename session", target_session.name, function(new_name)
-        local ok, err = sessions.rename(target_session, new_name, state.raw.sessions, root)
+        local ok, err = sessions.rename(target_session, new_name, saved_sessions, root)
         if not ok then
           vim.notify("Unwind: " .. tostring(err), vim.log.levels.ERROR)
         else
           vim.notify("Unwind: Renamed session to '" .. target_session.name .. "'.", vim.log.levels.INFO)
-          if state.current() == target_session and sidebar.is_open() then
+          if state.current() == target_session then
             sidebar.render(target_session)
           end
         end
       end)
     end,
     on_delete = function(target_session)
-      local ok = sessions.delete(target_session, state.raw.sessions, root)
+      if not trace.allow_session_update(target_session) then return end
+      local ok = sessions.delete(target_session, saved_sessions, root)
       if not ok then
         vim.notify("Unwind: Failed to delete session '" .. (target_session.name or "") .. "'.", vim.log.levels.ERROR)
       else
         vim.notify("Unwind: Deleted session '" .. (target_session.name or "") .. "'.", vim.log.levels.INFO)
         if state.current() == target_session then
           decorator.clear()
-          sidebar.hide()
+          sidebar.hide_all()
           state.set_current(nil)
+          trace.clear_view()
         end
       end
     end,
@@ -721,7 +742,11 @@ function M.open_buffer()
   local cur_win = vim.api.nvim_get_current_win()
   vim.api.nvim_set_current_buf(buf)
   buffer_mod.configure_window(cur_win)
-  buffer_mod.render(session, buf, cur_win)
+  if buffer_mod.has_staged_edits(session) then
+    buffer_mod.update_chrome(session, cur_win)
+  else
+    buffer_mod.render(session, buf, cur_win)
+  end
 end
 
 --- Toggle right sidebar
@@ -735,6 +760,7 @@ end
 
 --- Move a frame in session
 function M.move_frame_in_session(session, from_idx, to_idx)
+  if not trace.allow_session_update(session) then return end
   local root = session and session.root or state.get_root()
   local saved_sessions = state.ensure_sessions_loaded(root)
   session_actions.move_frame_in_session(session, from_idx, to_idx, saved_sessions, M.config)
@@ -742,6 +768,7 @@ end
 
 --- Replace a frame in session
 function M.replace_frame_in_session(session, frame_idx)
+  if not trace.allow_session_update(session) then return end
   local root = session and session.root or state.get_root()
   local saved_sessions = state.ensure_sessions_loaded(root)
   session_actions.replace_frame_in_session(session, frame_idx, saved_sessions, M.config)
@@ -749,6 +776,7 @@ end
 
 --- Remove a frame from a session
 function M.delete_frame_from_session(session, frame_idx)
+  if not trace.allow_session_update(session) then return end
   local root = session and session.root or state.get_root()
   local saved_sessions = state.ensure_sessions_loaded(root)
   session_actions.delete_frame_from_session(session, frame_idx, saved_sessions, M.config)
