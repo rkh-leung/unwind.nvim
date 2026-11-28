@@ -9,16 +9,17 @@ on:
 jobs:
   lint:
     name: Advisory Lua lint
-    continue-on-error: true
+
     runs-on: ubuntu-latest
+    container:
+      image: alpine:3.20
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install Luacheck
         run: |
-          sudo apt-get update && sudo apt-get install -y luarocks
-          sudo luarocks install luacheck
+          apk update && apk add --no-cache luacheck
 
       - name: Run Luacheck
         run: luacheck lua/ tests/ --std max+busted --globals vim --no-color
@@ -38,7 +39,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Neovim
         uses: rhysd/action-setup-vim@v1
@@ -51,20 +52,3 @@ jobs:
           chmod +x ./scripts/test.sh
           ./scripts/test.sh
 
-  benchmark:
-    name: Microbenchmark Execution
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Neovim
-        uses: rhysd/action-setup-vim@v1
-        with:
-          neovim: true
-          version: "stable"
-
-      - name: Run benchmarks
-        run: |
-          chmod +x ./scripts/benchmark.sh
-          ./scripts/benchmark.sh
