@@ -1,7 +1,7 @@
 ---@module "tests.helpers"
 --- Shared fixtures and testing helpers for unwind.nvim test suites
 
-local env = require("tests.helpers.environment")
+local env = require('tests.helpers.environment')
 
 local M = {}
 
@@ -16,8 +16,10 @@ M.setup_test_clipboard = env.setup_test_clipboard
 ---@param path string
 ---@param content string
 function M.write_file(path, content)
-  local f = io.open(path, "w")
-  if not f then error("Could not write file: " .. path) end
+  local f = io.open(path, 'w')
+  if not f then
+    error('Could not write file: ' .. path)
+  end
   f:write(content)
   f:close()
 end
@@ -26,9 +28,11 @@ end
 ---@param path string
 ---@return string
 function M.read_file(path)
-  local f = io.open(path, "r")
-  if not f then error("Could not read file: " .. path) end
-  local content = f:read("*a")
+  local f = io.open(path, 'r')
+  if not f then
+    error('Could not read file: ' .. path)
+  end
+  local content = f:read('*a')
   f:close()
   return content
 end

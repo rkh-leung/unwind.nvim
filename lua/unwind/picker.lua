@@ -2,10 +2,10 @@
 --- Pluggable fuzzy finder and quick search interface for unwind.nvim.
 --- Supports fzf-lua, telescope, snacks, mini.pick, and vim.ui.select fallback.
 
-local navigation = require("unwind.navigation")
-local session_actions = require("unwind.session_actions")
-local hooks = require("unwind.hooks")
-local state = require("unwind.state")
+local navigation = require('unwind.navigation')
+local session_actions = require('unwind.session_actions')
+local hooks = require('unwind.hooks')
+local state = require('unwind.state')
 
 local M = {}
 
@@ -31,21 +31,21 @@ function M.get_items(session, opts)
   local root = session.root or state.get_root()
 
   for idx, frame in ipairs(frames) do
-    local file = frame.file or frame.path or ""
+    local file = frame.file or frame.path or ''
     local line = frame.line or 1
     local col = frame.col or frame.column or 1
-    local method = frame.method or ""
-    local origin = frame.origin or "stacktrace"
+    local method = frame.method or ''
+    local origin = frame.origin or 'stacktrace'
     local note = frame.note
     local uid = frame.uid
 
     -- Resolve canonical path & availability
     local resolved_path = frame.resolved_path
-    if not resolved_path or resolved_path == "" then
+    if not resolved_path or resolved_path == '' then
       resolved_path = frame.path or frame.file
     end
-    if resolved_path and not require("unwind.path").is_absolute(resolved_path) then
-      resolved_path = vim.fs.normalize(root .. "/" .. resolved_path)
+    if resolved_path and not require('unwind.path').is_absolute(resolved_path) then
+      resolved_path = vim.fs.normalize(root .. '/' .. resolved_path)
     end
 
     local file_entry = (frame.file_index and session.files) and session.files[frame.file_index] or nil
@@ -61,9 +61,9 @@ function M.get_items(session, opts)
       end
     end
 
-    local method_label = (method and method ~= "") and method or "<anonymous>"
-    local note_suffix = (note and note ~= "") and ("  [" .. note .. "]") or ""
-    local display = string.format("%2d  %s  %s:%d%s", idx, method_label, file, line, note_suffix)
+    local method_label = (method and method ~= '') and method or '<anonymous>'
+    local note_suffix = (note and note ~= '') and ('  [' .. note .. ']') or ''
+    local display = string.format('%2d  %s  %s:%d%s', idx, method_label, file, line, note_suffix)
 
     table.insert(items, {
       index = idx,
@@ -91,9 +91,11 @@ end
 ---@param config table
 ---@return table actions
 function M.build_actions(session, config)
-  local unwind = require("unwind")
+  local unwind = require('unwind')
   local function resolve(item, frames)
-    if not item or item.session ~= session or state.current() ~= session then return end
+    if not item or item.session ~= session or state.current() ~= session then
+      return
+    end
     for index, frame in ipairs(frames or {}) do
       if (item.uid and frame.uid == item.uid) or (not item.uid and frame == item.frame) then
         return index, frame
@@ -104,20 +106,24 @@ function M.build_actions(session, config)
   return {
     jump = function(item)
       local index = resolve(item, session.frames)
-      if index then navigation.jump_to_frame(session, index) end
+      if index then
+        navigation.jump_to_frame(session, index)
+      end
     end,
     delete = function(item)
       local index = resolve(item, session.raw_frames)
-      if not index or not require("unwind.buffer").allow_session_update(session) then return end
+      if not index or not require('unwind.buffer').allow_session_update(session) then
+        return
+      end
       local visible_index = resolve(item, session.frames)
       if visible_index then
         unwind.delete_frame_from_session(session, visible_index)
         return
       end
       local saved = state.ensure_sessions_loaded(session.root)
-      local ok, err = require("unwind.sessions").remove_frame(session, index, saved)
+      local ok, err = require('unwind.sessions').remove_frame(session, index, saved)
       if not ok then
-        vim.notify("Unwind: Failed to delete frame: " .. tostring(err), vim.log.levels.ERROR)
+        vim.notify('Unwind: Failed to delete frame: ' .. tostring(err), vim.log.levels.ERROR)
         return
       end
       session_actions.rebuild_derived(session, config)
@@ -125,7 +131,9 @@ function M.build_actions(session, config)
     end,
     annotate = function(item)
       local _, frame = resolve(item, session.raw_frames)
-      if frame then unwind.annotate(frame, session) end
+      if frame then
+        unwind.annotate(frame, session)
+      end
     end,
   }
 end
@@ -135,26 +143,29 @@ end
 function M.search(opts)
   opts = opts or {}
   local session = state.current()
-  if not session or ((not session.frames or #session.frames == 0) and (not session.raw_frames or #session.raw_frames == 0)) then
-    vim.notify("Unwind: No active session or frames to search.", vim.log.levels.WARN)
+  if
+    not session
+    or ((not session.frames or #session.frames == 0) and (not session.raw_frames or #session.raw_frames == 0))
+  then
+    vim.notify('Unwind: No active session or frames to search.', vim.log.levels.WARN)
     return
   end
 
-  local unwind = require("unwind")
+  local unwind = require('unwind')
   local config = unwind.config or {}
-  local picker_opts = vim.tbl_deep_extend("force", config.picker_opts or {}, opts.picker_opts or {})
+  local picker_opts = vim.tbl_deep_extend('force', config.picker_opts or {}, opts.picker_opts or {})
   local items = M.get_items(session, opts)
   if #items == 0 then
-    vim.notify("Unwind: No frames available to search.", vim.log.levels.WARN)
+    vim.notify('Unwind: No frames available to search.', vim.log.levels.WARN)
     return
   end
 
   local actions = M.build_actions(session, config)
 
   -- 1. Explicit picker override in opts or config
-  local backend = opts.picker or config.picker or "auto"
+  local backend = opts.picker or config.picker or 'auto'
 
-  if type(backend) == "function" then
+  if type(backend) == 'function' then
     backend(items, actions, picker_opts)
     return
   end
@@ -171,8 +182,8 @@ function M.search(opts)
   end
 
   -- 2. fzf-lua
-  if backend == "fzf-lua" or (backend == "auto" and pcall(require, "fzf-lua")) then
-    local ok, fzf = pcall(require, "fzf-lua")
+  if backend == 'fzf-lua' or (backend == 'auto' and pcall(require, 'fzf-lua')) then
+    local ok, fzf = pcall(require, 'fzf-lua')
     if ok and fzf and fzf.fzf_exec then
       local entries = {}
       local entry_map = {}
@@ -181,10 +192,10 @@ function M.search(opts)
         entry_map[it.display] = it
       end
 
-      local fzf_opts = vim.tbl_deep_extend("force", {
-        prompt = "Unwind Trace> ",
+      local fzf_opts = vim.tbl_deep_extend('force', {
+        prompt = 'Unwind Trace> ',
         actions = {
-          ["default"] = function(selected)
+          ['default'] = function(selected)
             if selected and selected[1] then
               local it = entry_map[selected[1]]
               if it then
@@ -192,7 +203,7 @@ function M.search(opts)
               end
             end
           end,
-          ["ctrl-d"] = function(selected)
+          ['ctrl-d'] = function(selected)
             if selected and selected[1] then
               local it = entry_map[selected[1]]
               if it then
@@ -200,7 +211,7 @@ function M.search(opts)
               end
             end
           end,
-          ["ctrl-a"] = function(selected)
+          ['ctrl-a'] = function(selected)
             if selected and selected[1] then
               local it = entry_map[selected[1]]
               if it then
@@ -229,8 +240,8 @@ function M.search(opts)
           local end_line = math.min(#file_lines, target_line + context)
           local out = {}
           for i = start_line, end_line do
-            local prefix = (i == target_line) and "> " or "  "
-            out[#out + 1] = string.format("%s%4d %s", prefix, i, file_lines[i] or "")
+            local prefix = (i == target_line) and '> ' or '  '
+            out[#out + 1] = string.format('%s%4d %s', prefix, i, file_lines[i] or '')
           end
           return out
         end,
@@ -238,58 +249,60 @@ function M.search(opts)
 
       fzf.fzf_exec(entries, fzf_opts)
       return
-    elseif backend == "fzf-lua" then
-      vim.notify("Unwind: fzf-lua is configured but not available.", vim.log.levels.ERROR)
+    elseif backend == 'fzf-lua' then
+      vim.notify('Unwind: fzf-lua is configured but not available.', vim.log.levels.ERROR)
       return
     end
   end
 
   -- 3. telescope
-  if backend == "telescope" or (backend == "auto" and pcall(require, "telescope.pickers")) then
-    local ok_pickers, pickers = pcall(require, "telescope.pickers")
-    local ok_finders, finders = pcall(require, "telescope.finders")
-    local ok_conf, conf = pcall(require, "telescope.config")
-    local ok_actions, tele_actions = pcall(require, "telescope.actions")
-    local ok_action_state, action_state = pcall(require, "telescope.actions.state")
+  if backend == 'telescope' or (backend == 'auto' and pcall(require, 'telescope.pickers')) then
+    local ok_pickers, pickers = pcall(require, 'telescope.pickers')
+    local ok_finders, finders = pcall(require, 'telescope.finders')
+    local ok_conf, conf = pcall(require, 'telescope.config')
+    local ok_actions, tele_actions = pcall(require, 'telescope.actions')
+    local ok_action_state, action_state = pcall(require, 'telescope.actions.state')
 
     if ok_pickers and ok_finders and ok_conf and ok_actions and ok_action_state then
-      pickers.new(vim.deepcopy(picker_opts), { -- (deepcopy prevents Telescope from mutating config.picker_opts)
-        prompt_title = "Unwind Call Trace",
-        finder = finders.new_table({
-          results = items,
-          entry_maker = function(entry)
-            return {
-              value = entry,
-              display = entry.display,
-              ordinal = entry.display,
-              filename = entry.resolved_path or entry.file,
-              lnum = entry.line,
-              col = entry.col,
-            }
+      pickers
+        .new(vim.deepcopy(picker_opts), { -- (deepcopy prevents Telescope from mutating config.picker_opts)
+          prompt_title = 'Unwind Call Trace',
+          finder = finders.new_table({
+            results = items,
+            entry_maker = function(entry)
+              return {
+                value = entry,
+                display = entry.display,
+                ordinal = entry.display,
+                filename = entry.resolved_path or entry.file,
+                lnum = entry.line,
+                col = entry.col,
+              }
+            end,
+          }),
+          previewer = conf.values.grep_previewer({}),
+          sorter = conf.values.generic_sorter({}),
+          attach_mappings = function(prompt_bufnr, _map)
+            tele_actions.select_default:replace(function()
+              tele_actions.close(prompt_bufnr)
+              local selection = action_state.get_selected_entry()
+              if selection and selection.value then
+                do_jump(selection.value)
+              end
+            end)
+            return true
           end,
-        }),
-        previewer = conf.values.grep_previewer({}),
-        sorter = conf.values.generic_sorter({}),
-        attach_mappings = function(prompt_bufnr, _map)
-          tele_actions.select_default:replace(function()
-            tele_actions.close(prompt_bufnr)
-            local selection = action_state.get_selected_entry()
-            if selection and selection.value then
-              do_jump(selection.value)
-            end
-          end)
-          return true
-        end,
-      }):find()
+        })
+        :find()
       return
-    elseif backend == "telescope" then
-      vim.notify("Unwind: telescope is configured but not available.", vim.log.levels.ERROR)
+    elseif backend == 'telescope' then
+      vim.notify('Unwind: telescope is configured but not available.', vim.log.levels.ERROR)
       return
     end
   end
 
   -- 4. snacks
-  if backend == "snacks" or (backend == "auto" and _G.Snacks and _G.Snacks.picker) then
+  if backend == 'snacks' or (backend == 'auto' and _G.Snacks and _G.Snacks.picker) then
     if _G.Snacks and _G.Snacks.picker then
       local snacks_items = {}
       for _, it in ipairs(items) do
@@ -300,8 +313,8 @@ function M.search(opts)
           item = it,
         })
       end
-      _G.Snacks.picker(vim.tbl_deep_extend("force", {
-        title = "Unwind Call Trace",
+      _G.Snacks.picker(vim.tbl_deep_extend('force', {
+        title = 'Unwind Call Trace',
         items = snacks_items,
         confirm = function(picker, sel)
           picker:close()
@@ -311,15 +324,15 @@ function M.search(opts)
         end,
       }, picker_opts))
       return
-    elseif backend == "snacks" then
-      vim.notify("Unwind: snacks.picker is configured but not available.", vim.log.levels.ERROR)
+    elseif backend == 'snacks' then
+      vim.notify('Unwind: snacks.picker is configured but not available.', vim.log.levels.ERROR)
       return
     end
   end
 
   -- 5. mini.pick
-  if backend == "mini.pick" or (backend == "auto" and pcall(require, "mini.pick")) then
-    local ok_mini, mini_pick = pcall(require, "mini.pick")
+  if backend == 'mini.pick' or (backend == 'auto' and pcall(require, 'mini.pick')) then
+    local ok_mini, mini_pick = pcall(require, 'mini.pick')
     if ok_mini and mini_pick and mini_pick.start then
       local mini_items = {}
       for _, it in ipairs(items) do
@@ -331,10 +344,10 @@ function M.search(opts)
           item = it,
         })
       end
-      mini_pick.start(vim.tbl_deep_extend("force", {
+      mini_pick.start(vim.tbl_deep_extend('force', {
         source = {
           items = mini_items,
-          name = "Unwind Call Trace",
+          name = 'Unwind Call Trace',
           preview = mini_pick.default_preview,
           choose = function(chosen)
             if chosen and chosen.item then
@@ -344,15 +357,15 @@ function M.search(opts)
         },
       }, picker_opts))
       return
-    elseif backend == "mini.pick" then
-      vim.notify("Unwind: mini.pick is configured but not available.", vim.log.levels.ERROR)
+    elseif backend == 'mini.pick' then
+      vim.notify('Unwind: mini.pick is configured but not available.', vim.log.levels.ERROR)
       return
     end
   end
 
   -- 6. vim.ui.select fallback
   vim.ui.select(items, {
-    prompt = "Unwind Call Trace",
+    prompt = 'Unwind Call Trace',
     format_item = function(it)
       return it.display
     end,

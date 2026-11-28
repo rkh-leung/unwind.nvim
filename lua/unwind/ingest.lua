@@ -1,16 +1,16 @@
 -- lua/unwind/ingest.lua
 -- Stacktrace ingestion from text, clipboard, files, line ranges, and visual selections
 
-local parser = require("unwind.parser")
-local sessions = require("unwind.sessions")
-local decorator = require("unwind.decorator")
-local sidebar = require("unwind.sidebar")
-local ui = require("unwind.ui")
-local navigation = require("unwind.navigation")
-local session_actions = require("unwind.session_actions")
-local revisions = require("unwind.revisions")
-local events = require("unwind.events")
-local git = require("unwind.git")
+local parser = require('unwind.parser')
+local sessions = require('unwind.sessions')
+local decorator = require('unwind.decorator')
+local sidebar = require('unwind.sidebar')
+local ui = require('unwind.ui')
+local navigation = require('unwind.navigation')
+local session_actions = require('unwind.session_actions')
+local revisions = require('unwind.revisions')
+local events = require('unwind.events')
+local git = require('unwind.git')
 
 local M = {}
 
@@ -29,13 +29,15 @@ local function capture_session(root, frames, text, config, activate, prepare)
   local function publish(session, context)
     context.track_buffer, context.track_path = nil, nil
     -- Creation listeners can change buffers or checkouts before activation.
-    local can_reuse = not events.has_listeners("session_created")
-    events.emit("session_created", session)
+    local can_reuse = not events.has_listeners('session_created')
+    events.emit('session_created', session)
     activate(session, can_reuse and context or nil)
     return session
   end
 
-  if prepare and prepare(root, frames, capture, publish) then return end
+  if prepare and prepare(root, frames, capture, publish) then
+    return
+  end
   return publish(capture())
 end
 
@@ -46,14 +48,17 @@ end
 ---@param activate_fn fun(session: table, capture_context?: table)
 ---@return table|nil session
 function M.from_text(text, config, state, activate_fn, prepare)
-  if not text or text == "" then
-    vim.notify("Unwind: Ingested text is empty.", vim.log.levels.WARN)
+  if not text or text == '' then
+    vim.notify('Unwind: Ingested text is empty.', vim.log.levels.WARN)
     return nil
   end
 
   local max_bytes = config.max_input_bytes or (2 * 1024 * 1024)
   if #text > max_bytes then
-    vim.notify(string.format("Unwind: Ingested text exceeds maximum limit (%d bytes), truncating.", max_bytes), vim.log.levels.WARN)
+    vim.notify(
+      string.format('Unwind: Ingested text exceeds maximum limit (%d bytes), truncating.', max_bytes),
+      vim.log.levels.WARN
+    )
     text = text:sub(1, max_bytes)
   end
 
@@ -66,7 +71,7 @@ function M.from_text(text, config, state, activate_fn, prepare)
     max_frames = config.max_frames,
   })
   if #frames == 0 then
-    vim.notify("Unwind: No stack frames recognized in input.", vim.log.levels.WARN)
+    vim.notify('Unwind: No stack frames recognized in input.', vim.log.levels.WARN)
     return nil
   end
 
@@ -80,15 +85,18 @@ end
 ---@param activate_fn fun(session: table, capture_context?: table)
 ---@return table|nil session
 function M.from_clipboard(config, state, activate_fn, prepare)
-  local text = vim.fn.getreg("+")
-  if not text or text == "" then
-    vim.notify("Unwind: Clipboard (+) is empty.", vim.log.levels.WARN)
+  local text = vim.fn.getreg('+')
+  if not text or text == '' then
+    vim.notify('Unwind: Clipboard (+) is empty.', vim.log.levels.WARN)
     return nil
   end
 
   local max_bytes = config.max_input_bytes or (2 * 1024 * 1024)
   if #text > max_bytes then
-    vim.notify(string.format("Unwind: Ingested text exceeds maximum limit (%d bytes), truncating.", max_bytes), vim.log.levels.WARN)
+    vim.notify(
+      string.format('Unwind: Ingested text exceeds maximum limit (%d bytes), truncating.', max_bytes),
+      vim.log.levels.WARN
+    )
     text = text:sub(1, max_bytes)
   end
 
@@ -101,7 +109,7 @@ function M.from_clipboard(config, state, activate_fn, prepare)
     max_frames = config.max_frames,
   })
   if #frames == 0 then
-    vim.notify("Unwind: No stack frames recognized in clipboard.", vim.log.levels.WARN)
+    vim.notify('Unwind: No stack frames recognized in clipboard.', vim.log.levels.WARN)
     return nil
   end
 
@@ -118,7 +126,7 @@ function M.from_range(line1, line2, config, state, activate_fn, prepare)
   line1, line2 = math.min(line1, line2), math.max(line1, line2)
   local bufnr = vim.api.nvim_get_current_buf()
   local lines = vim.api.nvim_buf_get_lines(bufnr, line1 - 1, line2, false)
-  return M.from_text(table.concat(lines, "\n"), config, state, activate_fn, prepare)
+  return M.from_text(table.concat(lines, '\n'), config, state, activate_fn, prepare)
 end
 
 --- Ingest stacktrace from visual selection range
@@ -127,7 +135,7 @@ end
 ---@param activate_fn fun(session: table, capture_context?: table)
 function M.from_selection(config, state, activate_fn, prepare)
   local mode = vim.fn.mode()
-  if mode:find("[vV\22]") then
+  if mode:find('[vV\22]') then
     vim.cmd([[execute "normal! \<ESC>"]])
   end
 
@@ -138,7 +146,7 @@ function M.from_selection(config, state, activate_fn, prepare)
 
   local cur_buf = vim.api.nvim_get_current_buf()
   if s_row == 0 or e_row == 0 or (s_buf ~= 0 and s_buf ~= cur_buf) then
-    vim.notify("Unwind: No visual selection found.", vim.log.levels.WARN)
+    vim.notify('Unwind: No visual selection found.', vim.log.levels.WARN)
     return
   end
 
@@ -155,15 +163,15 @@ end
 ---@param state table
 ---@param activate_fn fun(session: table, capture_context?: table)
 function M.from_file(filepath, config, state, activate_fn, prepare)
-  if not filepath or filepath == "" then
-    vim.notify("Unwind: File path must be specified.", vim.log.levels.ERROR)
+  if not filepath or filepath == '' then
+    vim.notify('Unwind: File path must be specified.', vim.log.levels.ERROR)
     return
   end
 
   local expanded_path = vim.fn.expand(filepath)
-  local f = io.open(expanded_path, "r")
+  local f = io.open(expanded_path, 'r')
   if not f then
-    vim.notify("Unwind: Could not open file: " .. tostring(expanded_path), vim.log.levels.ERROR)
+    vim.notify('Unwind: Could not open file: ' .. tostring(expanded_path), vim.log.levels.ERROR)
     return
   end
 
@@ -174,17 +182,23 @@ function M.from_file(filepath, config, state, activate_fn, prepare)
   f:close()
 
   if not ok then
-    vim.notify("Unwind: Error reading file " .. tostring(expanded_path) .. ": " .. tostring(content), vim.log.levels.ERROR)
+    vim.notify(
+      'Unwind: Error reading file ' .. tostring(expanded_path) .. ': ' .. tostring(content),
+      vim.log.levels.ERROR
+    )
     return
   end
 
-  if not content or content == "" then
-    vim.notify("Unwind: File is empty: " .. tostring(expanded_path), vim.log.levels.WARN)
+  if not content or content == '' then
+    vim.notify('Unwind: File is empty: ' .. tostring(expanded_path), vim.log.levels.WARN)
     return
   end
 
   if #content > limit then
-    vim.notify(string.format("Unwind: Ingested file exceeds maximum limit (%d bytes), truncating.", limit), vim.log.levels.WARN)
+    vim.notify(
+      string.format('Unwind: Ingested file exceeds maximum limit (%d bytes), truncating.', limit),
+      vim.log.levels.WARN
+    )
     content = content:sub(1, limit)
   end
 

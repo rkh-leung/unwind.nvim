@@ -9,8 +9,8 @@ local M = {}
 ---@param max_width number
 ---@return string
 function M.truncate_display(text, max_width)
-  if not text or text == "" or max_width <= 0 then
-    return ""
+  if not text or text == '' or max_width <= 0 then
+    return ''
   end
 
   local strwidth = vim.api.nvim_strwidth(text)
@@ -18,7 +18,7 @@ function M.truncate_display(text, max_width)
     return text
   end
 
-  if not text:find("[^ -~]") then
+  if not text:find('[^ -~]') then
     return text:sub(1, max_width)
   end
 
@@ -45,15 +45,15 @@ end
 ---@return string
 function M.format_bytes(bytes)
   if not bytes or bytes <= 0 then
-    return "0 B"
+    return '0 B'
   elseif bytes < 1024 then
-    return string.format("%d B", bytes)
+    return string.format('%d B', bytes)
   elseif bytes < 1024 * 1024 then
-    return string.format("%.1f KiB", bytes / 1024)
+    return string.format('%.1f KiB', bytes / 1024)
   elseif bytes < 1024 * 1024 * 1024 then
-    return string.format("%.2f MiB", bytes / (1024 * 1024))
+    return string.format('%.2f MiB', bytes / (1024 * 1024))
   else
-    return string.format("%.2f GiB", bytes / (1024 * 1024 * 1024))
+    return string.format('%.2f GiB', bytes / (1024 * 1024 * 1024))
   end
 end
 

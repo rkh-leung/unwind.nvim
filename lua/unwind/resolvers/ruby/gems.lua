@@ -8,7 +8,7 @@ local M = {}
 ---@return boolean
 local function is_file(path)
   local stat = (vim.uv or vim.loop).fs_stat(path)
-  return stat ~= nil and stat.type == "file"
+  return stat ~= nil and stat.type == 'file'
 end
 
 --- Resolve regular gem location against probed gem_paths
@@ -22,14 +22,14 @@ function M.resolve(parsed_gem, env)
     return nil
   end
 
-  local gem_folder = parsed_gem.gem_name .. "-" .. parsed_gem.gem_version
+  local gem_folder = parsed_gem.gem_name .. '-' .. parsed_gem.gem_version
   local gem_paths = env.gem_paths or {}
   if #gem_paths == 0 and env.gem_dir then
     gem_paths = { env.gem_dir }
   end
 
   for _, gp in ipairs(gem_paths) do
-    local candidate = vim.fs.normalize(gp .. "/gems/" .. gem_folder .. "/" .. parsed_gem.relative_path)
+    local candidate = vim.fs.normalize(gp .. '/gems/' .. gem_folder .. '/' .. parsed_gem.relative_path)
     if is_file(candidate) then
       return {
         path = candidate,

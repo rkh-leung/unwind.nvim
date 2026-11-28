@@ -8,24 +8,29 @@ local M = {}
 ---@param path string
 ---@return boolean
 function M.is_non_navigable_path(path)
-  if not path or path == "" then
+  if not path or path == '' then
     return true
   end
   local trimmed = vim.trim(path)
-  if trimmed:match("^node:") or trimmed:match("^file://") or trimmed:match("^https?://") or trimmed:match("^ftp://") then
+  if
+    trimmed:match('^node:')
+    or trimmed:match('^file://')
+    or trimmed:match('^https?://')
+    or trimmed:match('^ftp://')
+  then
     return true
   end
-  if trimmed:match("^<.*>$") then
+  if trimmed:match('^<.*>$') then
     return true
   end
-  if trimmed == "[native code]" or trimmed:match("^unknown%s*source") then
+  if trimmed == '[native code]' or trimmed:match('^unknown%s*source') then
     return true
   end
   return false
 end
 
 --- Check if a file is readable or exists
-local path_util = require("unwind.path")
+local path_util = require('unwind.path')
 
 --- Backwards-compatible canonicalize_lexical function
 local function canonicalize_lexical(path)
@@ -49,7 +54,7 @@ local function loaded_file_paths(opts)
   for _, buf in ipairs(vim.api.nvim_list_bufs()) do
     if vim.api.nvim_buf_is_loaded(buf) then
       local name = vim.api.nvim_buf_get_name(buf)
-      if name ~= "" then
+      if name ~= '' then
         paths[path_util.comparison_key(canonicalize_lexical(name))] = true
       end
     end
@@ -69,20 +74,26 @@ end
 ---@return string? display_path
 ---@return string? resolved_path
 local function resolve_in_sibling_repo(segments, root, file_exists)
-  local trimmed_root = root:gsub("/+$", "")
+  local trimmed_root = root:gsub('/+$', '')
   local parent_root = vim.fs.dirname(trimmed_root)
-  if not parent_root or parent_root == "" or parent_root == trimmed_root or parent_root == "/" or parent_root:match("^%a:/?$") then
+  if
+    not parent_root
+    or parent_root == ''
+    or parent_root == trimmed_root
+    or parent_root == '/'
+    or parent_root:match('^%a:/?$')
+  then
     return nil, nil
   end
-  if parent_root:sub(-1) ~= "/" then
-    parent_root = parent_root .. "/"
+  if parent_root:sub(-1) ~= '/' then
+    parent_root = parent_root .. '/'
   end
 
   local seg_count = #segments
   for i = 2, seg_count do
     local remaining = seg_count - i + 1
     if remaining >= 2 then
-      local sub_path = table.concat(segments, "/", i)
+      local sub_path = table.concat(segments, '/', i)
       local parent_candidate = canonicalize_lexical(parent_root .. sub_path)
       if file_exists(parent_candidate) then
         return sub_path, parent_candidate
@@ -109,7 +120,7 @@ end
 ---@return boolean navigable
 ---@return table? metadata
 function M.resolve_and_normalize_path(raw_path, opts)
-  if not raw_path or raw_path == "" then
+  if not raw_path or raw_path == '' then
     return raw_path, raw_path, false, nil
   end
 
@@ -122,7 +133,7 @@ function M.resolve_and_normalize_path(raw_path, opts)
 
   local stat_cache = opts.stat_cache
   local function file_exists(p)
-    if not p or p == "" or M.is_non_navigable_path(p) then
+    if not p or p == '' or M.is_non_navigable_path(p) then
       return false
     end
     return path_util.is_file(p, stat_cache)
@@ -150,8 +161,8 @@ function M.resolve_and_normalize_path(raw_path, opts)
 
   local root = opts.root or vim.fn.getcwd()
   root = canonicalize_lexical(root)
-  if root:sub(-1) ~= "/" then
-    root = root .. "/"
+  if root:sub(-1) ~= '/' then
+    root = root .. '/'
   end
 
   local is_windows = path_util.is_windows_path(normalized) or path_util.is_windows_path(root)
@@ -168,33 +179,33 @@ function M.resolve_and_normalize_path(raw_path, opts)
       local norm_target = item.target
 
       local is_match = false
-      local rest = ""
+      local rest = ''
 
       local check_norm = is_windows and normalized:lower() or normalized
       local check_prefix = is_windows and norm_prefix:lower() or norm_prefix
 
       if check_norm == check_prefix then
         is_match = true
-        rest = ""
-      elseif norm_prefix:sub(-1) == "/" and check_norm:sub(1, #norm_prefix) == check_prefix then
+        rest = ''
+      elseif norm_prefix:sub(-1) == '/' and check_norm:sub(1, #norm_prefix) == check_prefix then
         is_match = true
         rest = normalized:sub(#norm_prefix + 1)
-      elseif norm_prefix:sub(-1) ~= "/" and check_norm:sub(1, #norm_prefix + 1) == check_prefix .. "/" then
+      elseif norm_prefix:sub(-1) ~= '/' and check_norm:sub(1, #norm_prefix + 1) == check_prefix .. '/' then
         is_match = true
         rest = normalized:sub(#norm_prefix + 2)
       end
 
       if is_match then
-        if norm_target:sub(-1) == "/" and rest:sub(1, 1) == "/" then
+        if norm_target:sub(-1) == '/' and rest:sub(1, 1) == '/' then
           rest = rest:sub(2)
-        elseif norm_target:sub(-1) ~= "/" and rest:sub(1, 1) ~= "/" and norm_target ~= "" and rest ~= "" then
-          rest = "/" .. rest
+        elseif norm_target:sub(-1) ~= '/' and rest:sub(1, 1) ~= '/' and norm_target ~= '' and rest ~= '' then
+          rest = '/' .. rest
         end
         local candidate = canonicalize_lexical(norm_target .. rest)
-        candidate = candidate:gsub("^%./", "")
+        candidate = candidate:gsub('^%./', '')
 
         local resolved = candidate
-        if candidate:sub(1, 1) ~= "/" and not candidate:match("^%a:[/\\]") then
+        if candidate:sub(1, 1) ~= '/' and not candidate:match('^%a:[/\\]') then
           resolved = canonicalize_lexical(root .. candidate)
         end
         local exists = file_exists(resolved)
@@ -217,7 +228,7 @@ function M.resolve_and_normalize_path(raw_path, opts)
 
   -- If directly readable as-is, return it immediately
   local abs_norm = normalized
-  if normalized:sub(1, 1) ~= "/" and not normalized:match("^%a:[/\\]") then
+  if normalized:sub(1, 1) ~= '/' and not normalized:match('^%a:[/\\]') then
     abs_norm = canonicalize_lexical(root .. normalized)
   end
   if file_exists(abs_norm) then
@@ -238,9 +249,11 @@ function M.resolve_and_normalize_path(raw_path, opts)
   end
 
   -- Check language resolvers (e.g. Ruby gems, git gems, stdlib)
-  local has_ruby_hint = raw_path:find("%.rb") ~= nil or raw_path:find("/gems/", 1, true) ~= nil or raw_path:find("/bundler/gems/", 1, true) ~= nil
+  local has_ruby_hint = raw_path:find('%.rb') ~= nil
+    or raw_path:find('/gems/', 1, true) ~= nil
+    or raw_path:find('/bundler/gems/', 1, true) ~= nil
   if has_ruby_hint then
-    local ok_ruby, ruby_resolver = pcall(require, "unwind.resolvers.ruby")
+    local ok_ruby, ruby_resolver = pcall(require, 'unwind.resolvers.ruby')
     if ok_ruby and ruby_resolver and ruby_resolver.resolve then
       local r_res = ruby_resolver.resolve(raw_path, { root = root })
       if r_res and r_res.path and file_exists(r_res.path) then
@@ -259,24 +272,24 @@ function M.resolve_and_normalize_path(raw_path, opts)
 
   -- Common container / build prefixes to strip
   local known_prefixes = {
-    "^/app/",
-    "^/var/task/",
-    "^/usr/src/[^/]+/",
-    "^%a:[/\\]workspace[/\\]?",
-    "^%a:[/\\]project[/\\]?",
-    "^%a:[/\\]",
-    "^/[^/]+/",
+    '^/app/',
+    '^/var/task/',
+    '^/usr/src/[^/]+/',
+    '^%a:[/\\]workspace[/\\]?',
+    '^%a:[/\\]project[/\\]?',
+    '^%a:[/\\]',
+    '^/[^/]+/',
   }
 
   for _, prefix in ipairs(known_prefixes) do
-    local stripped = normalized:gsub(prefix, "")
-    if stripped ~= normalized and stripped ~= "" then
+    local stripped = normalized:gsub(prefix, '')
+    if stripped ~= normalized and stripped ~= '' then
       local stripped_segments_count = 0
-      for _ in stripped:gmatch("[^/]+") do
+      for _ in stripped:gmatch('[^/]+') do
         stripped_segments_count = stripped_segments_count + 1
       end
       local orig_segments_count = 0
-      for _ in normalized:gmatch("[^/]+") do
+      for _ in normalized:gmatch('[^/]+') do
         orig_segments_count = orig_segments_count + 1
       end
 
@@ -291,7 +304,7 @@ function M.resolve_and_normalize_path(raw_path, opts)
 
   -- Try incrementally stripping leading directory segments to find a match in root.
   local segments = {}
-  for segment in normalized:gmatch("[^/]+") do
+  for segment in normalized:gmatch('[^/]+') do
     table.insert(segments, segment)
   end
 
@@ -301,7 +314,7 @@ function M.resolve_and_normalize_path(raw_path, opts)
     local remaining = seg_count - i + 1
 
     if remaining >= 2 or seg_count <= 2 then
-      local sub_path = table.concat(segments, "/", i)
+      local sub_path = table.concat(segments, '/', i)
       local abs_candidate = canonicalize_lexical(root .. sub_path)
 
       if file_exists(abs_candidate) then
@@ -334,13 +347,13 @@ local matchers = {
   -- 1. Raygun / .NET / C# style:
   -- "at Namespace.Class.Method(...) in /path/to/file.cs:line 123"
   function(line)
-    local method, file, lnum = line:match("^%s*at%s+(.-)%s+in%s+(.-):line%s+(%d+)")
+    local method, file, lnum = line:match('^%s*at%s+(.-)%s+in%s+(.-):line%s+(%d+)')
     if file and lnum then
       return {
         file = file,
         line = tonumber(lnum),
         col = 1,
-        method = method or "",
+        method = method or '',
       }
     end
     return nil
@@ -350,13 +363,13 @@ local matchers = {
   -- "at Class.Method(File.java:123)" or "at Class.Method(Unknown Source)"
   -- Supports inner classes ($), lambdas ($ and /), Kotlin coroutines ($)
   function(line)
-    local method, file, lnum = line:match("^%s*at%s+(.-)%s*%(([%w_%-./\\]+%.%w+):(%d+)%)")
+    local method, file, lnum = line:match('^%s*at%s+(.-)%s*%(([%w_%-./\\]+%.%w+):(%d+)%)')
     if file and lnum then
       return {
         file = file,
         line = tonumber(lnum),
         col = 1,
-        method = method or "",
+        method = method or '',
       }
     end
     return nil
@@ -365,16 +378,16 @@ local matchers = {
   -- 3. Rust / Cargo compiler style:
   -- "--> src/main.rs:45:12" or "--> src/main.rs:45" or "--> C:\project\src\main.rs:45:12"
   function(line)
-    local file, lnum, col = line:match("^%s*%-%-%>%s+([%a]:[/\\]?[%w_%-./\\]+%.%w+):(%d+):?(%d*)")
+    local file, lnum, col = line:match('^%s*%-%-%>%s+([%a]:[/\\]?[%w_%-./\\]+%.%w+):(%d+):?(%d*)')
     if not file then
-      file, lnum, col = line:match("^%s*%-%-%>%s+([%w_%-./\\]+%.%w+):(%d+):?(%d*)")
+      file, lnum, col = line:match('^%s*%-%-%>%s+([%w_%-./\\]+%.%w+):(%d+):?(%d*)')
     end
     if file and lnum then
       return {
         file = file,
         line = tonumber(lnum),
         col = tonumber(col) or 1,
-        method = "compiler",
+        method = 'compiler',
       }
     end
     return nil
@@ -383,9 +396,9 @@ local matchers = {
   -- 4. Node.js / V8 with method:
   -- "at Method (/path/to/file.js:45:12)" or "at async Method (/path/to/file.js:45:12)"
   function(line)
-    local method, file, lnum, col = line:match("^%s*at%s+(.-)%s*%(%s*(.-):(%d+):(%d+)%s*%)")
+    local method, file, lnum, col = line:match('^%s*at%s+(.-)%s*%(%s*(.-):(%d+):(%d+)%s*%)')
     if not file then
-      method, file, lnum = line:match("^%s*at%s+(.-)%s*%(%s*(.-):(%d+)%s*%)")
+      method, file, lnum = line:match('^%s*at%s+(.-)%s*%(%s*(.-):(%d+)%s*%)')
       col = 1
     end
     if file and lnum then
@@ -393,7 +406,7 @@ local matchers = {
         file = vim.trim(file),
         line = tonumber(lnum),
         col = tonumber(col) or 1,
-        method = method or "",
+        method = method or '',
       }
     end
     return nil
@@ -402,9 +415,9 @@ local matchers = {
   -- 5. Rust backtrace or Node.js without parenthesized method:
   -- "at /path/to/main.rs:45:12" or "at /path/to/file.js:45"
   function(line)
-    local file, lnum, col = line:match("^%s*at%s+(.-):(%d+):(%d+)")
+    local file, lnum, col = line:match('^%s*at%s+(.-):(%d+):(%d+)')
     if not file then
-      file, lnum = line:match("^%s*at%s+(.-):(%d+)")
+      file, lnum = line:match('^%s*at%s+(.-):(%d+)')
       col = 1
     end
     if file and lnum then
@@ -412,7 +425,7 @@ local matchers = {
         file = vim.trim(file),
         line = tonumber(lnum),
         col = tonumber(col) or 1,
-        method = "",
+        method = '',
       }
     end
     return nil
@@ -424,7 +437,7 @@ local matchers = {
   function(line)
     local file, lnum, method = line:match('File%s+"([^"]+)",%s*line%s+(%d+),?%s*(.*)')
     if file and lnum then
-      local m = method:match("^in%s+(.+)$") or method
+      local m = method:match('^in%s+(.+)$') or method
       return {
         file = file,
         line = tonumber(lnum),
@@ -447,27 +460,27 @@ local matchers = {
         file, lnum, method = line:match("([^:]+%.%w+):(%d+):in%s+[`'](.-)['`]")
       end
       if file and lnum then
-        file = file:match("^%s*from%s+(.+)$") or file
+        file = file:match('^%s*from%s+(.+)$') or file
         return {
           file = vim.trim(file),
           line = tonumber(lnum),
           col = 1,
-          method = method or "",
+          method = method or '',
         }
       end
     end
-    if line:find("^%s*from%s+") or line:find("%.rb:%d+") then
-      local f2, l2 = line:match("([%a]:[/\\][^:]+%.%w+):(%d+):?")
+    if line:find('^%s*from%s+') or line:find('%.rb:%d+') then
+      local f2, l2 = line:match('([%a]:[/\\][^:]+%.%w+):(%d+):?')
       if not f2 then
-        f2, l2 = line:match("([^:]+%.%w+):(%d+):?")
+        f2, l2 = line:match('([^:]+%.%w+):(%d+):?')
       end
       if f2 and l2 then
-        f2 = f2:match("^%s*from%s+(.+)$") or f2
+        f2 = f2:match('^%s*from%s+(.+)$') or f2
         return {
           file = vim.trim(f2),
           line = tonumber(l2),
           col = 1,
-          method = "",
+          method = '',
         }
       end
     end
@@ -480,12 +493,12 @@ local matchers = {
   -- enforce that file extension begins with an alphabetical character to prevent matching timestamps
   function(line)
     -- Reject lines that cannot contain the file:line form required by this matcher.
-    if not line:find(":%d+") then
+    if not line:find(':%d+') then
       return nil
     end
 
     -- Preserve the original URL exclusion behavior.
-    if line:match("https?://") or line:match("ftp://") then
+    if line:match('https?://') or line:match('ftp://') then
       return nil
     end
 
@@ -496,60 +509,60 @@ local matchers = {
 
     -- 2. Windows absolute paths (with or without spaces), anchored after delimiter or at line start
     if not file then
-      file, lnum, col = line:match("[%s%[\"'%(]([%a]:[/\\][^:\r\n\"'%[%]%(%)]+%.%a%w*):(%d+):?(%d*)")
+      file, lnum, col = line:match('[%s%["\'%(]([%a]:[/\\][^:\r\n"\'%[%]%(%)]+%.%a%w*):(%d+):?(%d*)')
     end
     if not file then
-      file, lnum, col = line:match("^%s*([%a]:[/\\][^:\r\n\"'%[%]%(%)]+%.%a%w*):(%d+):?(%d*)")
+      file, lnum, col = line:match('^%s*([%a]:[/\\][^:\r\n"\'%[%]%(%)]+%.%a%w*):(%d+):?(%d*)')
     end
 
     -- 3. Unix absolute paths (e.g. "[ERROR] /Users/Jane Doe/project/main.go:50:10"), anchored after delimiter or at start
     if not file then
-      file, lnum, col = line:match("[%s%[\"'%(](/[^:\r\n\"'%[%]%(%)]+%.%a%w*):(%d+):?(%d*)")
+      file, lnum, col = line:match('[%s%["\'%(](/[^:\r\n"\'%[%]%(%)]+%.%a%w*):(%d+):?(%d*)')
     end
     if not file then
-      file, lnum, col = line:match("^%s*(/[^:\r\n\"'%[%]%(%)]+%.%a%w*):(%d+):?(%d*)")
+      file, lnum, col = line:match('^%s*(/[^:\r\n"\'%[%]%(%)]+%.%a%w*):(%d+):?(%d*)')
     end
 
     -- 4. Explicit relative paths starting with ./ or ../
     if not file then
-      file, lnum, col = line:match("[%s%[\"'%(](%.%./[^:\r\n\"'%[%]%(%)]+%.%a%w*):(%d+):?(%d*)")
+      file, lnum, col = line:match('[%s%["\'%(](%.%./[^:\r\n"\'%[%]%(%)]+%.%a%w*):(%d+):?(%d*)')
     end
     if not file then
-      file, lnum, col = line:match("[%s%[\"'%(](%./[^:\r\n\"'%[%]%(%)]+%.%a%w*):(%d+):?(%d*)")
+      file, lnum, col = line:match('[%s%["\'%(](%./[^:\r\n"\'%[%]%(%)]+%.%a%w*):(%d+):?(%d*)')
     end
     if not file then
-      file, lnum, col = line:match("^%s*(%.%./[^:\r\n\"'%[%]%(%)]+%.%a%w*):(%d+):?(%d*)")
+      file, lnum, col = line:match('^%s*(%.%./[^:\r\n"\'%[%]%(%)]+%.%a%w*):(%d+):?(%d*)')
     end
     if not file then
-      file, lnum, col = line:match("^%s*(%./[^:\r\n\"'%[%]%(%)]+%.%a%w*):(%d+):?(%d*)")
+      file, lnum, col = line:match('^%s*(%./[^:\r\n"\'%[%]%(%)]+%.%a%w*):(%d+):?(%d*)')
     end
 
     -- 5. Standard clean path token without spaces (e.g. "[ERROR] src/main.rs:45:12" -> "src/main.rs", "failed in test/runner.py:10" -> "test/runner.py")
     if not file then
-      file, lnum, col = line:match("([%a]:[/\\][%w_%-./\\]+%.%a%w*):(%d+):?(%d*)")
+      file, lnum, col = line:match('([%a]:[/\\][%w_%-./\\]+%.%a%w*):(%d+):?(%d*)')
     end
     if not file then
-      file, lnum, col = line:match("([%w_%-./\\]+%.%a%w*):(%d+):?(%d*)")
+      file, lnum, col = line:match('([%w_%-./\\]+%.%a%w*):(%d+):?(%d*)')
     end
 
     -- 6. General fallback for paths with spaces/special characters
     if not file then
-      file, lnum, col = line:match("[%s%[\"'%(]([^:\r\n\"'%[%]%(%)]+%.%a%w*):(%d+):?(%d*)")
+      file, lnum, col = line:match('[%s%["\'%(]([^:\r\n"\'%[%]%(%)]+%.%a%w*):(%d+):?(%d*)')
     end
     if not file then
-      file, lnum, col = line:match("^%s*([^:\r\n\"'%[%]%(%)]+%.%a%w*):(%d+):?(%d*)")
+      file, lnum, col = line:match('^%s*([^:\r\n"\'%[%]%(%)]+%.%a%w*):(%d+):?(%d*)')
     end
 
     if file and lnum then
       -- Skip common falsy URL prefixes like http:// or https://
-      if file:match("^https?:") or file:match("^ftp:") then
+      if file:match('^https?:') or file:match('^ftp:') then
         return nil
       end
       return {
         file = vim.trim(file),
         line = tonumber(lnum),
         col = tonumber(col) or 1,
-        method = "",
+        method = '',
       }
     end
     return nil
@@ -594,7 +607,7 @@ local matchers = {
 function M.parse(text, opts)
   opts = opts or {}
   local frames = {}
-  if not text or text == "" then
+  if not text or text == '' then
     return frames
   end
 
@@ -621,7 +634,9 @@ function M.parse(text, opts)
   local ring_head = 0 -- index of oldest item in 0-indexed ring
 
   local function ring_push(item, capacity)
-    if capacity <= 0 then return end
+    if capacity <= 0 then
+      return
+    end
     if ring_size < capacity then
       local idx = (ring_head + ring_size) % capacity
       ring_buffer[idx] = item
@@ -658,25 +673,35 @@ function M.parse(text, opts)
   end
 
   local function is_candidate_line(l)
-    if l:find("at ", 1, true) then return true end
-    if l:find("File \"", 1, true) then return true end
-    if l:find("-->", 1, true) then return true end
-    if l:find(":in", 1, true) or l:find("from ", 1, true) or l:find("%.rb:%d+") then return true end
-    if l:find("%.%a%w*:%d+") then return true end
+    if l:find('at ', 1, true) then
+      return true
+    end
+    if l:find('File "', 1, true) then
+      return true
+    end
+    if l:find('-->', 1, true) then
+      return true
+    end
+    if l:find(':in', 1, true) or l:find('from ', 1, true) or l:find('%.rb:%d+') then
+      return true
+    end
+    if l:find('%.%a%w*:%d+') then
+      return true
+    end
     return false
   end
 
-  for line in text:gmatch("[^\r\n]+") do
+  for line in text:gmatch('[^\r\n]+') do
     if #frames >= max_frames and not in_python_block then
       break
     end
 
-    if line:find("Traceback", 1, true) and line:find("Traceback %s*%(most recent call last%):") then
+    if line:find('Traceback', 1, true) and line:find('Traceback %s*%(most recent call last%):') then
       flush_python_block()
       in_python_block = true
     elseif in_python_block or is_candidate_line(line) then
-      local trimmed = line:match("^%s*(.-)%s*$")
-      if trimmed ~= "" then
+      local trimmed = line:match('^%s*(.-)%s*$')
+      if trimmed ~= '' then
         local matched_frame = nil
         local is_python_frame = false
 
@@ -689,7 +714,10 @@ function M.parse(text, opts)
             -- If in Python block and line is indented (starts with whitespace) and does NOT
             -- start with "at " or "from " or "--> ", it's source code or error message.
             -- Do not attempt generic or non-Python matchers on indented source lines!
-            local is_indented_source = (line:match("^%s") ~= nil) and not line:match("^%s*at%s+") and not line:match("^%s*from%s+") and not line:match("^%s*%-%-%>")
+            local is_indented_source = (line:match('^%s') ~= nil)
+              and not line:match('^%s*at%s+')
+              and not line:match('^%s*from%s+')
+              and not line:match('^%s*%-%-%>')
             if not is_indented_source then
               for idx, matcher in ipairs(matchers) do
                 if idx ~= 6 then
@@ -717,12 +745,16 @@ function M.parse(text, opts)
           end
         end
 
-        if matched_frame and matched_frame.line >= 1 and matched_frame.line < math.huge
-          and matched_frame.col >= 1 and matched_frame.col < math.huge
+        if
+          matched_frame
+          and matched_frame.line >= 1
+          and matched_frame.line < math.huge
+          and matched_frame.col >= 1
+          and matched_frame.col < math.huge
         then
           matched_frame.raw_line = line
           matched_frame.path = matched_frame.file
-          matched_frame.method = matched_frame.method or ""
+          matched_frame.method = matched_frame.method or ''
 
           if is_python_frame then
             local remaining_budget = math.max(0, max_frames - #frames)
@@ -742,8 +774,7 @@ function M.parse(text, opts)
   -- Deferred path resolution: resolve only the frames retained in memory
   for _, frame in ipairs(frames) do
     local original_path = frame.path or frame.file
-    local display, resolved, navigable, metadata =
-      M.resolve_and_normalize_path(original_path, norm_opts)
+    local display, resolved, navigable, metadata = M.resolve_and_normalize_path(original_path, norm_opts)
 
     frame.file = display
     frame.resolved_path = resolved
@@ -760,7 +791,7 @@ function M.parse(text, opts)
     end
 
     if not frame.origin then
-      frame.origin = "stacktrace"
+      frame.origin = 'stacktrace'
     end
   end
 

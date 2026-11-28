@@ -1,17 +1,17 @@
 ---@module "unwind.session_actions"
 --- Session modifications, frame mutations, filter reapplication, and availability refresh.
 
-local collector = require("unwind.collector")
-local decorator = require("unwind.decorator")
-local sessions = require("unwind.sessions")
-local ui = require("unwind.ui")
-local parser = require("unwind.parser")
-local navigation = require("unwind.navigation")
-local git = require("unwind.git")
-local revisions = require("unwind.revisions")
+local collector = require('unwind.collector')
+local decorator = require('unwind.decorator')
+local sessions = require('unwind.sessions')
+local ui = require('unwind.ui')
+local parser = require('unwind.parser')
+local navigation = require('unwind.navigation')
+local git = require('unwind.git')
+local revisions = require('unwind.revisions')
 
 local function get_sidebar()
-  return require("unwind.sidebar")
+  return require('unwind.sidebar')
 end
 
 local M = {}
@@ -50,7 +50,9 @@ function M.ensure_frames_resolved(session, config, root, force, checkpoint)
   }
 
   for _, f in ipairs(session.raw_frames) do
-    if checkpoint then checkpoint() end
+    if checkpoint then
+      checkpoint()
+    end
     if force or not f.resolved_path then
       local orig_path = f.path or f.file
       local display, resolved, navigable, metadata = parser.resolve_and_normalize_path(orig_path, norm_opts)
@@ -131,7 +133,15 @@ function M.reapply_filter(session, config)
   local new_active_index = nil
   if prev_frame then
     for idx, f in ipairs(session.frames) do
-      if f == prev_frame or (f.resolved_path == prev_frame.resolved_path and f.line == prev_frame.line and f.col == prev_frame.col and f.method == prev_frame.method) then
+      if
+        f == prev_frame
+        or (
+          f.resolved_path == prev_frame.resolved_path
+          and f.line == prev_frame.line
+          and f.col == prev_frame.col
+          and f.method == prev_frame.method
+        )
+      then
         new_active_index = idx
         break
       end
@@ -163,26 +173,29 @@ end
 ---@param config table
 function M.toggle_filter(session, saved_sessions, config)
   if not session or not session.raw_frames or #session.raw_frames == 0 then
-    vim.notify("Unwind: No active stacktrace to filter.", vim.log.levels.WARN)
+    vim.notify('Unwind: No active stacktrace to filter.', vim.log.levels.WARN)
     return
   end
 
   local ok, err = sessions.set_filter(session, not session.filter_enabled, saved_sessions)
   if not ok then
-    vim.notify("Unwind: Failed to persist filter toggle: " .. tostring(err), vim.log.levels.ERROR)
+    vim.notify('Unwind: Failed to persist filter toggle: ' .. tostring(err), vim.log.levels.ERROR)
     return
   end
 
   M.reapply_filter(session, config)
 
   if #session.frames == 0 then
-    vim.notify("Unwind: All frames were filtered out as vendor/external files.", vim.log.levels.WARN)
+    vim.notify('Unwind: All frames were filtered out as vendor/external files.', vim.log.levels.WARN)
     decorator.clear()
     return
   end
 
-  local status = session.filter_enabled and "enabled (hiding vendor/library files)" or "disabled (showing all files)"
-  vim.notify(string.format("Unwind: Vendor filter %s (%d frames, %d files).", status, #session.frames, #session.files), vim.log.levels.INFO)
+  local status = session.filter_enabled and 'enabled (hiding vendor/library files)' or 'disabled (showing all files)'
+  vim.notify(
+    string.format('Unwind: Vendor filter %s (%d frames, %d files).', status, #session.frames, #session.files),
+    vim.log.levels.INFO
+  )
 
   local target = session.active_index > 0 and session.active_index or 1
   navigation.jump_to_frame(session, target)
@@ -238,10 +251,12 @@ function M.refresh_active_presentation(session, trace_already_rendered)
 
   local root = session.root or vim.fs.normalize(vim.fn.getcwd())
   local status = frame.location_status
-  local target_path = (status and status.source_path) or (file_entry and file_entry.canonical_resolved)
-    or frame.resolved_path or frame.file
-  if not require("unwind.path").is_absolute(target_path) then
-    target_path = root .. "/" .. target_path
+  local target_path = (status and status.source_path)
+    or (file_entry and file_entry.canonical_resolved)
+    or frame.resolved_path
+    or frame.file
+  if not require('unwind.path').is_absolute(target_path) then
+    target_path = root .. '/' .. target_path
   end
   target_path = vim.fs.normalize(target_path)
 
@@ -250,7 +265,7 @@ function M.refresh_active_presentation(session, trace_already_rendered)
     local line = (status and status.line) or frame.line or 1
     if status and status.source_path and frame.method_anchor then
       local visible = vim.api.nvim_buf_get_lines(bufnr, line - 1, line, false)[1]
-      if not visible or vim.fn.sha256((visible:gsub("\r$", ""))) ~= frame.source_anchor then
+      if not visible or vim.fn.sha256((visible:gsub('\r$', ''))) ~= frame.source_anchor then
         decorator.clear()
         return
       end
@@ -275,7 +290,8 @@ function M.move_frame_in_session(session, from_idx, to_idx, saved_sessions, conf
     return
   end
 
-  local active_frame = (session.active_index and session.active_index > 0) and session.frames[session.active_index] or nil
+  local active_frame = (session.active_index and session.active_index > 0) and session.frames[session.active_index]
+    or nil
 
   local target_frame = session.frames[from_idx]
   local raw_from_idx = target_frame.raw_index
@@ -319,8 +335,8 @@ function M.replace_frame_in_session(session, frame_idx, saved_sessions, config)
 
   local bufnr = vim.api.nvim_get_current_buf()
   local bufname = vim.api.nvim_buf_get_name(bufnr)
-  if not bufname or bufname == "" or vim.bo[bufnr].buftype ~= "" then
-    vim.notify("Unwind: Cannot replace frame from unnamed or non-file buffer.", vim.log.levels.WARN)
+  if not bufname or bufname == '' or vim.bo[bufnr].buftype ~= '' then
+    vim.notify('Unwind: Cannot replace frame from unnamed or non-file buffer.', vim.log.levels.WARN)
     return
   end
 
@@ -329,7 +345,7 @@ function M.replace_frame_in_session(session, frame_idx, saved_sessions, config)
   local row = cursor[1]
   local col = cursor[2] + 1
 
-  local ok_loc, location = pcall(require, "unwind.location")
+  local ok_loc, location = pcall(require, 'unwind.location')
   local frame_data = nil
   if ok_loc and location and location.from_cursor then
     frame_data = location.from_cursor({
@@ -342,7 +358,7 @@ function M.replace_frame_in_session(session, frame_idx, saved_sessions, config)
 
   if not frame_data then
     local rel_path = bufname
-    if vim.startswith(bufname, root .. "/") then
+    if vim.startswith(bufname, root .. '/') then
       rel_path = bufname:sub(#root + 2)
     end
     frame_data = {
@@ -352,8 +368,8 @@ function M.replace_frame_in_session(session, frame_idx, saved_sessions, config)
       col = col,
       column = col,
       method = nil,
-      origin = "manual",
-      raw_line = string.format("%s:%d:%d", rel_path, row, col),
+      origin = 'manual',
+      raw_line = string.format('%s:%d:%d', rel_path, row, col),
     }
   end
 
@@ -362,19 +378,22 @@ function M.replace_frame_in_session(session, frame_idx, saved_sessions, config)
 
   -- Resolve the method for display, while keeping the user's exact cursor location.
   frame_data.line, frame_data.col, frame_data.column = row, col, col
-  frame_data.raw_line = string.format("%s:%d:%d", frame_data.file, row, col)
+  frame_data.raw_line = string.format('%s:%d:%d', frame_data.file, row, col)
   frame_data.note = target_frame.note
-  frame_data.original_location = target_frame.original_location or {
-    path = target_frame.path or target_frame.file,
-    line = target_frame.line,
-    col = target_frame.col,
-    checkout = target_frame.checkout,
-  }
+  frame_data.original_location = target_frame.original_location
+    or {
+      path = target_frame.path or target_frame.file,
+      line = target_frame.line,
+      col = target_frame.col,
+      checkout = target_frame.checkout,
+    }
 
-  if not raw_idx then return end
+  if not raw_idx then
+    return
+  end
   local ok, err = sessions.update_frame(session, raw_idx, frame_data, saved_sessions)
   if not ok then
-    vim.notify("Unwind: Failed to replace frame: " .. tostring(err), vim.log.levels.ERROR)
+    vim.notify('Unwind: Failed to replace frame: ' .. tostring(err), vim.log.levels.ERROR)
     return
   end
 
@@ -400,7 +419,7 @@ end
 ---@return any err
 function M.replace_frames_in_session(session, new_raw_frames, saved_sessions, config)
   if not session then
-    return false, "No session"
+    return false, 'No session'
   end
   local active_frame = (session.frames or {})[session.active_index]
   local ok, err = sessions.replace_frames(session, new_raw_frames, saved_sessions)
@@ -437,7 +456,7 @@ function M.annotate_frame_in_session(session, frame_idx_or_target, note_text, sa
   local target_frame = nil
   local frame_idx = nil
 
-  if type(frame_idx_or_target) == "table" then
+  if type(frame_idx_or_target) == 'table' then
     target_frame = frame_idx_or_target
     for idx, f in ipairs(session.frames or {}) do
       if f == target_frame or f.raw_index == target_frame.raw_index then
@@ -445,7 +464,7 @@ function M.annotate_frame_in_session(session, frame_idx_or_target, note_text, sa
         break
       end
     end
-  elseif type(frame_idx_or_target) == "number" then
+  elseif type(frame_idx_or_target) == 'number' then
     frame_idx = frame_idx_or_target
     target_frame = session.frames and session.frames[frame_idx]
   end
@@ -464,7 +483,7 @@ function M.annotate_frame_in_session(session, frame_idx_or_target, note_text, sa
   end
 
   -- If target was passed as a numeric index, allow using target_frame.raw_index if still pointing to target_frame
-  if not raw_idx and type(frame_idx_or_target) == "number" and target_frame.raw_index then
+  if not raw_idx and type(frame_idx_or_target) == 'number' and target_frame.raw_index then
     if session.raw_frames and session.raw_frames[target_frame.raw_index] == target_frame then
       raw_idx = target_frame.raw_index
     end
@@ -477,14 +496,14 @@ function M.annotate_frame_in_session(session, frame_idx_or_target, note_text, sa
   local clean_note = nil
   if note_text ~= nil then
     local trimmed = vim.trim(tostring(note_text))
-    if trimmed ~= "" then
+    if trimmed ~= '' then
       clean_note = trimmed
     end
   end
 
   local ok, err = sessions.set_frame_note(session, raw_idx, clean_note, saved_sessions)
   if not ok then
-    vim.notify("Unwind: Failed to persist annotation: " .. tostring(err), vim.log.levels.ERROR)
+    vim.notify('Unwind: Failed to persist annotation: ' .. tostring(err), vim.log.levels.ERROR)
     return false
   end
 
@@ -511,7 +530,7 @@ end
 function M.refresh_revisions(session, saved_sessions, ctx)
   ctx = ctx or git.context()
   if not sessions.capture_resolved(session, saved_sessions, ctx) then
-    vim.notify("Unwind: Failed to save newly resolved checkout information.", vim.log.levels.ERROR)
+    vim.notify('Unwind: Failed to save newly resolved checkout information.', vim.log.levels.ERROR)
   end
   revisions.refresh(session, ctx)
 end
@@ -527,7 +546,7 @@ function M.delete_frame_from_session(session, frame_idx, saved_sessions, config)
   end
 
   local previous_active_frame = (session.active_index and session.active_index > 0)
-    and session.frames[session.active_index]
+      and session.frames[session.active_index]
     or nil
   local target_frame = session.frames[frame_idx]
   local removed_raw_idx = target_frame.raw_index
@@ -535,7 +554,7 @@ function M.delete_frame_from_session(session, frame_idx, saved_sessions, config)
   if removed_raw_idx then
     local ok = sessions.remove_frame(session, removed_raw_idx, saved_sessions)
     if not ok then
-      vim.notify("Unwind: Failed to persist frame deletion.", vim.log.levels.ERROR)
+      vim.notify('Unwind: Failed to persist frame deletion.', vim.log.levels.ERROR)
       return
     end
   end
@@ -572,10 +591,12 @@ end
 function M.prepare_refresh(session, config, checkouts, work)
   local raw_frames = {}
   for index, frame in ipairs(session.raw_frames) do
-    if index % 128 == 0 then work.checkpoint() end
-    raw_frames[index] = vim.tbl_extend("force", {}, frame)
+    if index % 128 == 0 then
+      work.checkpoint()
+    end
+    raw_frames[index] = vim.tbl_extend('force', {}, frame)
   end
-  local draft = vim.tbl_extend("force", {}, session, { raw_frames = raw_frames })
+  local draft = vim.tbl_extend('force', {}, session, { raw_frames = raw_frames })
   M.ensure_frames_resolved(draft, config, draft.root, true, work.checkpoint)
 
   local ctx = git.context(checkouts, work)
@@ -584,12 +605,15 @@ function M.prepare_refresh(session, config, checkouts, work)
   return draft
 end
 
-local refreshed_fields = { "file", "resolved_path", "navigable", "external", "source_kind", "resolution", "location_status" }
+local refreshed_fields =
+  { 'file', 'resolved_path', 'navigable', 'external', 'source_kind', 'resolution', 'location_status' }
 
 local function apply_refresh(session, draft)
   for index, frame in ipairs(session.raw_frames) do
     local reviewed = draft.raw_frames[index]
-    for _, field in ipairs(refreshed_fields) do frame[field] = reviewed[field] end
+    for _, field in ipairs(refreshed_fields) do
+      frame[field] = reviewed[field]
+    end
   end
   session.checkout_changed = draft.checkout_changed
   session.stale_locations = draft.stale_locations
@@ -599,21 +623,27 @@ end
 ---@param session table
 ---@param config table
 function M.refresh_availability(session, config, saved_sessions, ruby_prepared, checkouts, draft)
-  if not session then return end
+  if not session then
+    return
+  end
   local root = session.root or vim.fs.normalize(vim.fn.getcwd())
 
   if not ruby_prepared then
-    local ok_ruby, ruby_resolver = pcall(require, "unwind.resolvers.ruby")
-    if ok_ruby and ruby_resolver.invalidate then ruby_resolver.invalidate(root) end
+    local ok_ruby, ruby_resolver = pcall(require, 'unwind.resolvers.ruby')
+    if ok_ruby and ruby_resolver.invalidate then
+      ruby_resolver.invalidate(root)
+    end
   end
 
   local active_frame = (session.frames or {})[session.active_index]
-  if draft then apply_refresh(session, draft) end
+  if draft then
+    apply_refresh(session, draft)
+  end
   M.rebuild_derived(session, config, root, not draft)
   if not draft then
     M.refresh_revisions(session, saved_sessions, checkouts and git.context(checkouts))
   elseif not sessions.capture_resolved(session, saved_sessions, nil, draft) then
-    vim.notify("Unwind: Failed to save newly resolved checkout information.", vim.log.levels.ERROR)
+    vim.notify('Unwind: Failed to save newly resolved checkout information.', vim.log.levels.ERROR)
     revisions.refresh(session, git.context(checkouts))
   end
   if #(session.frames or {}) == 0 then
@@ -628,12 +658,14 @@ function M.refresh_availability(session, config, saved_sessions, ruby_prepared, 
     end
   end
   M.refresh_active_presentation(session)
-  local message = "Unwind: Refreshed file availability and checkout information."
+  local message = 'Unwind: Refreshed file availability and checkout information.'
   if session.stale_locations > 0 then
-    message = string.format("Unwind: Refreshed files. %d recorded locations need review. Use :UnwindLocation.",
-      session.stale_locations)
+    message = string.format(
+      'Unwind: Refreshed files. %d recorded locations need review. Use :UnwindLocation.',
+      session.stale_locations
+    )
   elseif session.checkout_changed then
-    message = "Unwind: Refreshed files. Checkout changed. Use :UnwindLocation to review a frame."
+    message = 'Unwind: Refreshed files. Checkout changed. Use :UnwindLocation to review a frame.'
   end
   vim.notify(message, vim.log.levels.INFO)
 end

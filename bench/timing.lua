@@ -15,7 +15,9 @@ function M.observe(action, complete)
   local start = uv.hrtime()
   local last, largest, finished = start, 0, false
   local function sample()
-    if finished then return end
+    if finished then
+      return
+    end
     local now = uv.hrtime()
     largest = math.max(largest, now - last)
     last = now
@@ -26,7 +28,7 @@ function M.observe(action, complete)
   local dispatch = uv.hrtime() - start
   local done = complete() or vim.wait(15000, complete, 1)
   finished = true
-  assert(done, "command did not complete")
+  assert(done, 'command did not complete')
   return { dispatch_ms = dispatch / 1e6, gap_ms = math.max(largest, uv.hrtime() - last) / 1e6 }
 end
 
@@ -38,12 +40,18 @@ function M.measure(name, run, opts)
   local samples, dispatch, gaps = {}, {}, {}
   local function sample(record)
     local input
-    if opts.prepare then input = opts.prepare() end
+    if opts.prepare then
+      input = opts.prepare()
+    end
     local start = uv.hrtime()
     local result, details = run(input)
     local elapsed = (uv.hrtime() - start) / 1e6
-    if opts.check then opts.check(result, details, input) end
-    if opts.cleanup then opts.cleanup(result, input) end
+    if opts.check then
+      opts.check(result, details, input)
+    end
+    if opts.cleanup then
+      opts.cleanup(result, input)
+    end
     if record then
       table.insert(samples, elapsed)
       if opts.observe then
@@ -53,16 +61,27 @@ function M.measure(name, run, opts)
     end
   end
 
-  for _ = 1, warmup do sample(false) end
-  collectgarbage("collect")
-  for _ = 1, count do sample(true) end
+  for _ = 1, warmup do
+    sample(false)
+  end
+  collectgarbage('collect')
+  for _ = 1, count do
+    sample(true)
+  end
   local median, p95 = percentiles(samples)
-  io.stdout:write(string.format("%-55s n=%2d  median=%8.3f ms  p95=%8.3f ms\n", name, count, median, p95))
+  io.stdout:write(string.format('%-55s n=%2d  median=%8.3f ms  p95=%8.3f ms\n', name, count, median, p95))
   if opts.observe then
     local dispatch_median, dispatch_p95 = percentiles(dispatch)
     local gap_median, gap_p95 = percentiles(gaps)
-    io.stdout:write(string.format("  dispatch median %.3f ms / p95 %.3f ms, largest loop gap median %.3f ms / p95 %.3f ms\n",
-      dispatch_median, dispatch_p95, gap_median, gap_p95))
+    io.stdout:write(
+      string.format(
+        '  dispatch median %.3f ms / p95 %.3f ms, largest loop gap median %.3f ms / p95 %.3f ms\n',
+        dispatch_median,
+        dispatch_p95,
+        gap_median,
+        gap_p95
+      )
+    )
   end
   io.stdout:flush()
   return { name = name, median_ms = median, p95_ms = p95 }

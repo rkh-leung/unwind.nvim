@@ -1,0 +1,9 @@
+column_width = 120
+line_endings = "Unix"
+quote_style = "AutoPreferSingle"
+indent_type = "Spaces"
+indent_width = 2
+
+# Optional: treat unused function arguments as intentionally ignored by renaming them
+# (stylua itself cannot rename them, but you can run a quick script after formatting)
+# ignore_unused_args = true  # placeholder for custom handling

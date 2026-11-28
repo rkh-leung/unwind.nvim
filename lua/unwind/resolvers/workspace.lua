@@ -7,49 +7,49 @@ local M = {}
 ---@param p string
 ---@return boolean
 local function file_exists(p)
-  if not p or p == "" then
+  if not p or p == '' then
     return false
   end
   local stat = (vim.uv or vim.loop).fs_stat(p)
-  return stat ~= nil and stat.type == "file"
+  return stat ~= nil and stat.type == 'file'
 end
 
 --- Normalizes a path lexically resolving . and ..
 ---@param path string
 ---@return string
 function M.canonicalize_lexical(path)
-  if not path or path == "" then
+  if not path or path == '' then
     return path
   end
-  local p = path:gsub("\\", "/")
-  local is_abs_unix = p:sub(1, 1) == "/"
-  local drive, rest = p:match("^([%a]:)/(.*)")
+  local p = path:gsub('\\', '/')
+  local is_abs_unix = p:sub(1, 1) == '/'
+  local drive, rest = p:match('^([%a]:)/(.*)')
   if drive then
-    p = "/" .. rest
+    p = '/' .. rest
   end
 
   local parts = {}
-  for part in p:gmatch("[^/]+") do
-    if part == "." then
+  for part in p:gmatch('[^/]+') do
+    if part == '.' then
       -- skip
-    elseif part == ".." then
-      if #parts > 0 and parts[#parts] ~= ".." then
+    elseif part == '..' then
+      if #parts > 0 and parts[#parts] ~= '..' then
         table.remove(parts)
       elseif not is_abs_unix and not drive then
-        table.insert(parts, "..")
+        table.insert(parts, '..')
       end
     else
       table.insert(parts, part)
     end
   end
 
-  local res = table.concat(parts, "/")
+  local res = table.concat(parts, '/')
   if drive then
-    res = drive .. "/" .. res
+    res = drive .. '/' .. res
   elseif is_abs_unix then
-    res = "/" .. res
+    res = '/' .. res
   end
-  return res ~= "" and res or (is_abs_unix and "/" or ".")
+  return res ~= '' and res or (is_abs_unix and '/' or '.')
 end
 
 --- Resolve a path against the workspace root
@@ -57,19 +57,19 @@ end
 ---@param opts? { root?: string }
 ---@return table? result { path: string, display: string, kind: string }
 function M.resolve(raw_path, opts)
-  if not raw_path or raw_path == "" then
+  if not raw_path or raw_path == '' then
     return nil
   end
 
   opts = opts or {}
   local root = opts.root or vim.fn.getcwd()
   root = M.canonicalize_lexical(root)
-  if root:sub(-1) ~= "/" then
-    root = root .. "/"
+  if root:sub(-1) ~= '/' then
+    root = root .. '/'
   end
 
   local normalized = M.canonicalize_lexical(raw_path)
-  local is_windows = vim.fn.has("win32") == 1 or normalized:match("^%a:[/\\]") or root:match("^%a:[/\\]")
+  local is_windows = vim.fn.has('win32') == 1 or normalized:match('^%a:[/\\]') or root:match('^%a:[/\\]')
 
   -- If it's already an absolute path inside root, check existence
   local check_norm = is_windows and normalized:lower() or normalized
@@ -83,7 +83,7 @@ function M.resolve(raw_path, opts)
       return {
         path = abs,
         display = rel,
-        kind = "workspace",
+        kind = 'workspace',
       }
     end
   end
@@ -91,7 +91,7 @@ function M.resolve(raw_path, opts)
   -- If directly readable as-is
   if file_exists(raw_path) or file_exists(normalized) then
     local abs = normalized
-    if normalized:sub(1, 1) ~= "/" and not normalized:match("^%a:[/\\]") then
+    if normalized:sub(1, 1) ~= '/' and not normalized:match('^%a:[/\\]') then
       abs = M.canonicalize_lexical(root .. normalized)
     end
     local display = normalized
@@ -101,30 +101,30 @@ function M.resolve(raw_path, opts)
     return {
       path = abs,
       display = display,
-      kind = "workspace",
+      kind = 'workspace',
     }
   end
 
   -- Stripping known container / build prefixes
   local known_prefixes = {
-    "^/app/",
-    "^/var/task/",
-    "^/usr/src/[^/]+/",
-    "^%a:[/\\]workspace[/\\]?",
-    "^%a:[/\\]project[/\\]?",
-    "^%a:[/\\]",
-    "^/[^/]+/",
+    '^/app/',
+    '^/var/task/',
+    '^/usr/src/[^/]+/',
+    '^%a:[/\\]workspace[/\\]?',
+    '^%a:[/\\]project[/\\]?',
+    '^%a:[/\\]',
+    '^/[^/]+/',
   }
 
   for _, prefix in ipairs(known_prefixes) do
-    local stripped = normalized:gsub(prefix, "")
-    if stripped ~= normalized and stripped ~= "" then
+    local stripped = normalized:gsub(prefix, '')
+    if stripped ~= normalized and stripped ~= '' then
       local stripped_segments_count = 0
-      for _ in stripped:gmatch("[^/]+") do
+      for _ in stripped:gmatch('[^/]+') do
         stripped_segments_count = stripped_segments_count + 1
       end
       local orig_segments_count = 0
-      for _ in normalized:gmatch("[^/]+") do
+      for _ in normalized:gmatch('[^/]+') do
         orig_segments_count = orig_segments_count + 1
       end
 
@@ -134,7 +134,7 @@ function M.resolve(raw_path, opts)
           return {
             path = file_exists(stripped) and M.canonicalize_lexical(stripped) or abs_candidate,
             display = stripped,
-            kind = "workspace",
+            kind = 'workspace',
           }
         end
       end
@@ -143,19 +143,19 @@ function M.resolve(raw_path, opts)
 
   -- Try incrementally stripping leading directory segments
   local segments = {}
-  for segment in normalized:gmatch("[^/]+") do
+  for segment in normalized:gmatch('[^/]+') do
     table.insert(segments, segment)
   end
 
   for i = 2, #segments do
     if (#segments - i + 1) >= 2 or #segments <= 2 then
-      local sub_path = table.concat(segments, "/", i)
+      local sub_path = table.concat(segments, '/', i)
       local abs_candidate = M.canonicalize_lexical(root .. sub_path)
       if file_exists(sub_path) or file_exists(abs_candidate) then
         return {
           path = file_exists(sub_path) and M.canonicalize_lexical(sub_path) or abs_candidate,
           display = sub_path,
-          kind = "workspace",
+          kind = 'workspace',
         }
       end
     end

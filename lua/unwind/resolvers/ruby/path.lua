@@ -5,8 +5,10 @@ local M = {}
 
 --- Normalize directory separators
 local function norm(p)
-  if not p then return "" end
-  return p:gsub("\\", "/")
+  if not p then
+    return ''
+  end
+  return p:gsub('\\', '/')
 end
 
 --- Parse regular gem path:
@@ -20,19 +22,19 @@ end
 function M.parse_gem_path(fpath)
   local p = norm(fpath)
   -- Guard against bundler/gems
-  if p:find("/bundler/gems/") then
+  if p:find('/bundler/gems/') then
     return nil
   end
 
   -- Pattern: /gems/([^/]+)/(.*)$
-  local gem_folder, rel_path = p:match("/gems/([^/]+)/(.-)$")
-  if not gem_folder or not rel_path or rel_path == "" then
+  local gem_folder, rel_path = p:match('/gems/([^/]+)/(.-)$')
+  if not gem_folder or not rel_path or rel_path == '' then
     return nil
   end
 
   -- Separate name and version from folder (e.g. actionpack-8.1.3.1 or i18n-1.8.11 or foo_bar-1.2.3.alpha.1)
   -- Gem versions typically start after the last hyphen followed by a digit
-  local gem_name, gem_version = gem_folder:match("^(.-)%-(%d[%w%.%-%_]*)$")
+  local gem_name, gem_version = gem_folder:match('^(.-)%-(%d[%w%.%-%_]*)$')
   if not gem_name or not gem_version then
     return nil
   end
@@ -53,17 +55,17 @@ end
 ---@return table? { gem_name: string, revision: string, relative_path: string }
 function M.parse_bundler_git_path(fpath)
   local p = norm(fpath)
-  local folder, rel_path = p:match("/bundler/gems/([^/]+)/(.-)$")
-  if not folder or not rel_path or rel_path == "" then
+  local folder, rel_path = p:match('/bundler/gems/([^/]+)/(.-)$')
+  if not folder or not rel_path or rel_path == '' then
     return nil
   end
 
   -- Separate name and revision: e.g. flux-jobs-9e92dbf2fd24
   -- Revision is usually hex characters (SHA) after the last hyphen
-  local name, rev = folder:match("^(.-)%-([%da-fA-F]+)$")
+  local name, rev = folder:match('^(.-)%-([%da-fA-F]+)$')
   if not name or not rev then
     -- Fallback: any string after last hyphen
-    name, rev = folder:match("^(.-)%-(.*)$")
+    name, rev = folder:match('^(.-)%-(.*)$')
   end
 
   if not name or not rev then
@@ -88,27 +90,27 @@ end
 function M.parse_stdlib_path(fpath)
   local p = norm(fpath)
   -- Must not be in /gems/ or /bundler/gems/
-  if p:find("/gems/") or p:find("/bundler/gems/") then
+  if p:find('/gems/') or p:find('/bundler/gems/') then
     return nil
   end
 
   -- Look for /ruby/%d+%.%d+%.%d+/(.*%.rb)$ or /ruby/%d+%.%d+/(.*%.rb)$
-  local rel = p:match("/ruby/%d+%.%d+[%d%.]*/(.-%.rb)$")
-  if rel and rel ~= "" then
+  local rel = p:match('/ruby/%d+%.%d+[%d%.]*/(.-%.rb)$')
+  if rel and rel ~= '' then
     return {
       stdlib_path = rel,
-      module_name = rel:gsub("%.rb$", ""),
+      module_name = rel:gsub('%.rb$', ''),
     }
   end
 
   -- Or if it's under /lib/ruby/(.*%.rb)$
-  local rel2 = p:match("/lib/ruby/(.-%.rb)$")
-  if rel2 and rel2 ~= "" and not rel2:find("^gems/") then
+  local rel2 = p:match('/lib/ruby/(.-%.rb)$')
+  if rel2 and rel2 ~= '' and not rel2:find('^gems/') then
     -- strip version component if present (e.g. 3.3.0/delegate.rb -> delegate.rb)
-    local stripped = rel2:gsub("^%d+%.%d+[%d%.]*/", "")
+    local stripped = rel2:gsub('^%d+%.%d+[%d%.]*/', '')
     return {
       stdlib_path = stripped,
-      module_name = stripped:gsub("%.rb$", ""),
+      module_name = stripped:gsub('%.rb$', ''),
     }
   end
 

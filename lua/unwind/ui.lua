@@ -27,7 +27,7 @@ function M.is_floating(win)
     return false
   end
   local config = vim.api.nvim_win_get_config(win)
-  return config.external == true or (config.relative ~= nil and config.relative ~= "")
+  return config.external == true or (config.relative ~= nil and config.relative ~= '')
 end
 
 --- Move navigation out of the focused float without disturbing other tabs or editable prompts.
@@ -62,17 +62,19 @@ function M.open_sidebar_help(shortcuts)
   if sidebar_help_win and vim.api.nvim_win_is_valid(sidebar_help_win) then
     local same_tab = vim.api.nvim_win_get_tabpage(sidebar_help_win) == vim.api.nvim_get_current_tabpage()
     M.close_sidebar_help()
-    if same_tab then return end
+    if same_tab then
+      return
+    end
   end
   if vim.o.columns < 10 or vim.o.lines < 5 then
-    vim.notify("Unwind: Terminal window is too small to display shortcuts.", vim.log.levels.WARN)
+    vim.notify('Unwind: Terminal window is too small to display shortcuts.', vim.log.levels.WARN)
     return
   end
 
   local lines = {}
   local width = 0
   for _, shortcut in ipairs(shortcuts) do
-    local line = string.format(" %-16s %s ", shortcut[1], shortcut[2])
+    local line = string.format(' %-16s %s ', shortcut[1], shortcut[2])
     table.insert(lines, line)
     width = math.max(width, #line)
   end
@@ -80,39 +82,39 @@ function M.open_sidebar_help(shortcuts)
   width = math.min(width, vim.o.columns - 4)
   local height = math.min(#lines, vim.o.lines - 4)
   local buf = vim.api.nvim_create_buf(false, true)
-  vim.bo[buf].bufhidden = "wipe"
+  vim.bo[buf].bufhidden = 'wipe'
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
   vim.bo[buf].modifiable = false
 
   local ok, win = pcall(vim.api.nvim_open_win, buf, true, {
-    relative = "editor",
+    relative = 'editor',
     width = width,
     height = height,
     row = math.floor((vim.o.lines - height - 2) / 2),
     col = math.floor((vim.o.columns - width - 2) / 2),
-    style = "minimal",
-    border = "rounded",
-    title = " Sidebar shortcuts ",
-    title_pos = "center",
-    footer = " Esc close ",
+    style = 'minimal',
+    border = 'rounded',
+    title = ' Sidebar shortcuts ',
+    title_pos = 'center',
+    footer = ' Esc close ',
   })
   if not ok or win == 0 or not vim.api.nvim_win_is_valid(win) then
     if vim.api.nvim_buf_is_valid(buf) then
       vim.api.nvim_buf_delete(buf, { force = true })
     end
-    vim.notify("Unwind: Could not open sidebar shortcuts.", vim.log.levels.WARN)
+    vim.notify('Unwind: Could not open sidebar shortcuts.', vim.log.levels.WARN)
     return
   end
   sidebar_help_win = win
   vim.wo[win].wrap = true
   vim.wo[win].linebreak = true
 
-  local ns = vim.api.nvim_create_namespace("unwind_sidebar_help")
+  local ns = vim.api.nvim_create_namespace('unwind_sidebar_help')
   for idx, shortcut in ipairs(shortcuts) do
-    vim.api.nvim_buf_add_highlight(buf, ns, "Special", idx - 1, 1, #shortcut[1] + 1)
+    vim.api.nvim_buf_add_highlight(buf, ns, 'Special', idx - 1, 1, #shortcut[1] + 1)
   end
-  for _, key in ipairs({ "q", "<Esc>", "?" }) do
-    vim.keymap.set("n", key, M.close_sidebar_help, { buffer = buf, silent = true, desc = "Unwind: Close shortcuts" })
+  for _, key in ipairs({ 'q', '<Esc>', '?' }) do
+    vim.keymap.set('n', key, M.close_sidebar_help, { buffer = buf, silent = true, desc = 'Unwind: Close shortcuts' })
   end
 end
 
@@ -204,15 +206,15 @@ function M.prompt_input(title, default_val, on_submit)
   local editor_height = vim.o.lines
 
   if editor_width < 10 or editor_height < 5 then
-    vim.notify("Unwind: Terminal window is too small.", vim.log.levels.WARN)
+    vim.notify('Unwind: Terminal window is too small.', vim.log.levels.WARN)
     return
   end
 
   local buf = vim.api.nvim_create_buf(false, true)
   prompt_buf = buf
 
-  vim.bo[buf].buftype = "prompt"
-  vim.bo[buf].bufhidden = "wipe"
+  vim.bo[buf].buftype = 'prompt'
+  vim.bo[buf].bufhidden = 'wipe'
   vim.bo[buf].swapfile = false
   vim.bo[buf].buflisted = false
 
@@ -222,15 +224,15 @@ function M.prompt_input(title, default_val, on_submit)
   local col = math.max(0, math.floor((editor_width - win_width) / 2))
 
   local win_opts = {
-    relative = "editor",
+    relative = 'editor',
     width = win_width,
     height = win_height,
     row = row,
     col = col,
-    style = "minimal",
-    border = "rounded",
-    title = " " .. title .. " ",
-    title_pos = "center",
+    style = 'minimal',
+    border = 'rounded',
+    title = ' ' .. title .. ' ',
+    title_pos = 'center',
   }
 
   prompt_source_win = vim.api.nvim_get_current_win()
@@ -247,34 +249,36 @@ function M.prompt_input(title, default_val, on_submit)
   prompt_win = win
 
   vim.wo[win].cursorline = false
-  vim.wo[win].winhighlight = "Normal:NormalFloat,FloatBorder:FloatBorder"
+  vim.wo[win].winhighlight = 'Normal:NormalFloat,FloatBorder:FloatBorder'
 
   local submitted = false
   local function submit_prompt(input_text)
-    if submitted then return end
+    if submitted then
+      return
+    end
     submitted = true
-    pcall(vim.cmd, "stopinsert")
+    pcall(vim.cmd, 'stopinsert')
     M.close_prompt()
     if on_submit then
       on_submit(input_text)
     end
   end
 
-  vim.fn.prompt_setprompt(buf, "> ")
+  vim.fn.prompt_setprompt(buf, '> ')
   vim.fn.prompt_setcallback(buf, submit_prompt)
 
-  if default_val and default_val ~= "" then
-    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "> " .. default_val })
+  if default_val and default_val ~= '' then
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { '> ' .. default_val })
   end
 
   local key_opts = { noremap = true, silent = true, buffer = buf }
-  vim.keymap.set({ "n", "i" }, "<Esc>", function()
+  vim.keymap.set({ 'n', 'i' }, '<Esc>', function()
     M.close_prompt()
   end, key_opts)
 
-  vim.cmd("startinsert!")
+  vim.cmd('startinsert!')
 
-  vim.api.nvim_create_autocmd("BufWipeout", {
+  vim.api.nvim_create_autocmd('BufWipeout', {
     buffer = buf,
     once = true,
     callback = function()
@@ -311,7 +315,7 @@ function M.open_session_manager(items, callbacks)
   end
 
   if not items or #items == 0 then
-    vim.notify("Unwind: No menu items available.", vim.log.levels.INFO)
+    vim.notify('Unwind: No menu items available.', vim.log.levels.INFO)
     return
   end
 
@@ -319,35 +323,37 @@ function M.open_session_manager(items, callbacks)
   local editor_height = vim.o.lines
 
   if editor_width < 10 or editor_height < 5 then
-    vim.notify("Unwind: Terminal window is too small to display menu.", vim.log.levels.WARN)
+    vim.notify('Unwind: Terminal window is too small to display menu.', vim.log.levels.WARN)
     return
   end
 
   local buf = vim.api.nvim_create_buf(false, true)
   active_buf = buf
 
-  vim.bo[buf].buftype = "nofile"
-  vim.bo[buf].bufhidden = "wipe"
+  vim.bo[buf].buftype = 'nofile'
+  vim.bo[buf].bufhidden = 'wipe'
   vim.bo[buf].swapfile = false
   vim.bo[buf].buflisted = false
 
-  local strwidth = vim.api.nvim_strwidth or function(s) return #s end
-  local text_util = require("unwind.text")
+  local strwidth = vim.api.nvim_strwidth or function(s)
+    return #s
+  end
+  local text_util = require('unwind.text')
 
   local function get_session_suffix(it, avail_w)
     local count = it.total_frames or it.frame_count or 0
-    local frame_suffix = string.format("%d frame%s", count, count == 1 and "" or "s")
+    local frame_suffix = string.format('%d frame%s', count, count == 1 and '' or 's')
 
     local candidate_full = nil
     if it.project_frames ~= nil and it.size_str ~= nil then
-      candidate_full = string.format("%s (%d project)  %s", frame_suffix, it.project_frames, it.size_str)
+      candidate_full = string.format('%s (%d project)  %s', frame_suffix, it.project_frames, it.size_str)
     end
 
     local candidate_proj = nil
     if it.project_frames ~= nil then
-      candidate_proj = string.format("%s (%d project)", frame_suffix, it.project_frames)
+      candidate_proj = string.format('%s (%d project)', frame_suffix, it.project_frames)
     elseif it.size_str ~= nil then
-      candidate_proj = string.format("%s  %s", frame_suffix, it.size_str)
+      candidate_proj = string.format('%s  %s', frame_suffix, it.size_str)
     end
 
     local min_name_w = 12
@@ -362,23 +368,23 @@ function M.open_session_manager(items, callbacks)
 
   local max_text_len = 0
   for _, it in ipairs(items) do
-    local text = ""
-    if it.type == "new_session" then
-      text = "+ New debugging session"
-    elseif it.type == "import_clipboard" then
-      text = "+ Import stacktrace from clipboard"
-    elseif it.type == "edit_note" then
-      text = "Edit session note"
-    elseif it.type == "compare" then
-      text = "Compare saved traces..."
-    elseif it.type == "save_action" then
-      text = "Save current session..."
-    elseif it.type == "current_status" then
-      text = string.format("Current: %s  %s", it.name or "Untitled", get_session_suffix(it, nil))
-    elseif it.type == "separator" then
-      text = it.text or "Saved Sessions"
-    elseif it.type == "session" then
-      text = (it.name or "") .. "  " .. get_session_suffix(it, nil)
+    local text = ''
+    if it.type == 'new_session' then
+      text = '+ New debugging session'
+    elseif it.type == 'import_clipboard' then
+      text = '+ Import stacktrace from clipboard'
+    elseif it.type == 'edit_note' then
+      text = 'Edit session note'
+    elseif it.type == 'compare' then
+      text = 'Compare saved traces...'
+    elseif it.type == 'save_action' then
+      text = 'Save current session...'
+    elseif it.type == 'current_status' then
+      text = string.format('Current: %s  %s', it.name or 'Untitled', get_session_suffix(it, nil))
+    elseif it.type == 'separator' then
+      text = it.text or 'Saved Sessions'
+    elseif it.type == 'session' then
+      text = (it.name or '') .. '  ' .. get_session_suffix(it, nil)
     end
     local w = strwidth(text)
     if w > max_text_len then
@@ -396,108 +402,112 @@ function M.open_session_manager(items, callbacks)
 
   local lines = {}
   for _, it in ipairs(items) do
-    if it.type == "new_session" then
-      table.insert(lines, "  + New debugging session")
-    elseif it.type == "import_clipboard" then
-      table.insert(lines, "  + Import stacktrace from clipboard")
-    elseif it.type == "blank" then
-      table.insert(lines, "")
-    elseif it.type == "current_status" then
-      local name = it.name or "Untitled"
+    if it.type == 'new_session' then
+      table.insert(lines, '  + New debugging session')
+    elseif it.type == 'import_clipboard' then
+      table.insert(lines, '  + Import stacktrace from clipboard')
+    elseif it.type == 'blank' then
+      table.insert(lines, '')
+    elseif it.type == 'current_status' then
+      local name = it.name or 'Untitled'
       local avail_w = win_width - 4
       local suffix = get_session_suffix(it, avail_w)
       local suffix_w = strwidth(suffix)
-      local prefix = "Current: "
+      local prefix = 'Current: '
       local prefix_w = strwidth(prefix)
       local max_name_w = math.max(4, avail_w - suffix_w - 2 - prefix_w)
       if strwidth(name) > max_name_w then
         if max_name_w > 4 then
-          name = text_util.truncate_display(name, max_name_w - 3) .. "..."
+          name = text_util.truncate_display(name, max_name_w - 3) .. '...'
         else
           name = text_util.truncate_display(name, max_name_w)
         end
       end
       local label = prefix .. name
       local pad = math.max(2, (win_width - 2) - strwidth(label) - suffix_w - 2)
-      table.insert(lines, "  " .. label .. string.rep(" ", pad) .. suffix)
-    elseif it.type == "edit_note" then
-      table.insert(lines, "  Edit session note")
-    elseif it.type == "compare" then
-      table.insert(lines, "  Compare saved traces...")
-    elseif it.type == "save_action" then
-      table.insert(lines, "  Save current session...")
-    elseif it.type == "separator" then
-      local title_str = it.text or "Saved Sessions"
-      local sep_line = "  ─ " .. title_str .. " "
+      table.insert(lines, '  ' .. label .. string.rep(' ', pad) .. suffix)
+    elseif it.type == 'edit_note' then
+      table.insert(lines, '  Edit session note')
+    elseif it.type == 'compare' then
+      table.insert(lines, '  Compare saved traces...')
+    elseif it.type == 'save_action' then
+      table.insert(lines, '  Save current session...')
+    elseif it.type == 'separator' then
+      local title_str = it.text or 'Saved Sessions'
+      local sep_line = '  ─ ' .. title_str .. ' '
       local fill = math.max(0, (win_width - 2) - strwidth(sep_line) - 1)
-      table.insert(lines, sep_line .. string.rep("─", fill))
+      table.insert(lines, sep_line .. string.rep('─', fill))
     else
-      local name = it.name or "Untitled"
+      local name = it.name or 'Untitled'
       local avail_w = win_width - 4
       local suffix = get_session_suffix(it, avail_w)
       local suffix_w = strwidth(suffix)
       local max_name_w = math.max(4, avail_w - suffix_w - 2)
       if strwidth(name) > max_name_w then
         if max_name_w > 4 then
-          name = text_util.truncate_display(name, max_name_w - 3) .. "..."
+          name = text_util.truncate_display(name, max_name_w - 3) .. '...'
         else
           name = text_util.truncate_display(name, max_name_w)
         end
       end
       local pad = math.max(2, (win_width - 2) - strwidth(name) - suffix_w - 2)
-      table.insert(lines, "  " .. name .. string.rep(" ", pad) .. suffix)
+      table.insert(lines, '  ' .. name .. string.rep(' ', pad) .. suffix)
     end
   end
 
-  table.insert(lines, "")
-  table.insert(lines, " Enter open   r rename   d delete ")
+  table.insert(lines, '')
+  table.insert(lines, ' Enter open   r rename   d delete ')
 
   vim.bo[buf].modifiable = true
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
   vim.bo[buf].modifiable = false
 
   -- Add highlights
-  local ns_ui = vim.api.nvim_create_namespace("unwind_ui")
+  local ns_ui = vim.api.nvim_create_namespace('unwind_ui')
   vim.api.nvim_buf_clear_namespace(buf, ns_ui, 0, -1)
 
   for idx, it in ipairs(items) do
     local line_idx = idx - 1
-    if it.type == "new_session" or it.type == "import_clipboard" or it.type == "save_action"
-      or it.type == "edit_note" or it.type == "compare"
+    if
+      it.type == 'new_session'
+      or it.type == 'import_clipboard'
+      or it.type == 'save_action'
+      or it.type == 'edit_note'
+      or it.type == 'compare'
     then
-      vim.api.nvim_buf_add_highlight(buf, ns_ui, "Title", line_idx, 0, -1)
-    elseif it.type == "separator" then
-      vim.api.nvim_buf_add_highlight(buf, ns_ui, "Comment", line_idx, 0, -1)
-    elseif it.type == "current_status" then
-      vim.api.nvim_buf_add_highlight(buf, ns_ui, "Special", line_idx, 0, -1)
+      vim.api.nvim_buf_add_highlight(buf, ns_ui, 'Title', line_idx, 0, -1)
+    elseif it.type == 'separator' then
+      vim.api.nvim_buf_add_highlight(buf, ns_ui, 'Comment', line_idx, 0, -1)
+    elseif it.type == 'current_status' then
+      vim.api.nvim_buf_add_highlight(buf, ns_ui, 'Special', line_idx, 0, -1)
       local line_content = lines[idx]
-      local s = line_content:find("%d+%s+frame")
+      local s = line_content:find('%d+%s+frame')
       if s then
-        vim.api.nvim_buf_add_highlight(buf, ns_ui, "Comment", line_idx, s - 1, -1)
+        vim.api.nvim_buf_add_highlight(buf, ns_ui, 'Comment', line_idx, s - 1, -1)
       end
-    elseif it.type == "session" then
-      vim.api.nvim_buf_add_highlight(buf, ns_ui, "Normal", line_idx, 0, -1)
+    elseif it.type == 'session' then
+      vim.api.nvim_buf_add_highlight(buf, ns_ui, 'Normal', line_idx, 0, -1)
       local line_content = lines[idx]
-      local s = line_content:find("%d+%s+frame")
+      local s = line_content:find('%d+%s+frame')
       if s then
-        vim.api.nvim_buf_add_highlight(buf, ns_ui, "Comment", line_idx, s - 1, -1)
+        vim.api.nvim_buf_add_highlight(buf, ns_ui, 'Comment', line_idx, s - 1, -1)
       end
     end
   end
 
   -- Help line highlight
-  vim.api.nvim_buf_add_highlight(buf, ns_ui, "Comment", #lines - 1, 0, -1)
+  vim.api.nvim_buf_add_highlight(buf, ns_ui, 'Comment', #lines - 1, 0, -1)
 
   local win_opts = {
-    relative = "editor",
+    relative = 'editor',
     width = win_width,
     height = win_height,
     row = row,
     col = col,
-    style = "minimal",
-    border = "rounded",
-    title = " Unwind ",
-    title_pos = "center",
+    style = 'minimal',
+    border = 'rounded',
+    title = ' Unwind ',
+    title_pos = 'center',
   }
 
   menu_source_win = vim.api.nvim_get_current_win()
@@ -515,7 +525,7 @@ function M.open_session_manager(items, callbacks)
 
   vim.wo[win].cursorline = true
   vim.wo[win].wrap = false
-  vim.wo[win].winhighlight = "Normal:NormalFloat,FloatBorder:FloatBorder,CursorLine:PmenuSel"
+  vim.wo[win].winhighlight = 'Normal:NormalFloat,FloatBorder:FloatBorder,CursorLine:PmenuSel'
 
   local keymap_opts = { noremap = true, silent = true, buffer = buf }
 
@@ -526,34 +536,48 @@ function M.open_session_manager(items, callbacks)
   end
 
   -- <CR> selection
-  vim.keymap.set("n", "<CR>", function()
+  vim.keymap.set('n', '<CR>', function()
     local it = get_current_item()
-    if not it then return end
-    if it.type == "new_session" then
+    if not it then
+      return
+    end
+    if it.type == 'new_session' then
       M.close()
-      if callbacks.on_new then callbacks.on_new() end
-    elseif it.type == "import_clipboard" then
+      if callbacks.on_new then
+        callbacks.on_new()
+      end
+    elseif it.type == 'import_clipboard' then
       M.close()
-      if callbacks.on_import_clipboard then callbacks.on_import_clipboard() end
-    elseif it.type == "edit_note" then
+      if callbacks.on_import_clipboard then
+        callbacks.on_import_clipboard()
+      end
+    elseif it.type == 'edit_note' then
       M.close()
-      if callbacks.on_edit_note then callbacks.on_edit_note() end
-    elseif it.type == "compare" then
+      if callbacks.on_edit_note then
+        callbacks.on_edit_note()
+      end
+    elseif it.type == 'compare' then
       M.close()
-      if callbacks.on_compare then callbacks.on_compare() end
-    elseif it.type == "save_action" then
+      if callbacks.on_compare then
+        callbacks.on_compare()
+      end
+    elseif it.type == 'save_action' then
       M.close()
-      if callbacks.on_save then callbacks.on_save() end
-    elseif it.type == "session" then
+      if callbacks.on_save then
+        callbacks.on_save()
+      end
+    elseif it.type == 'session' then
       M.close()
-      if callbacks.on_select then callbacks.on_select(it.session) end
+      if callbacks.on_select then
+        callbacks.on_select(it.session)
+      end
     end
   end, keymap_opts)
 
   -- r: rename
-  vim.keymap.set("n", "r", function()
+  vim.keymap.set('n', 'r', function()
     local it = get_current_item()
-    if it and it.type == "session" then
+    if it and it.type == 'session' then
       M.close()
       if callbacks.on_rename then
         callbacks.on_rename(it.session)
@@ -562,9 +586,9 @@ function M.open_session_manager(items, callbacks)
   end, keymap_opts)
 
   -- d: delete
-  vim.keymap.set("n", "d", function()
+  vim.keymap.set('n', 'd', function()
     local it = get_current_item()
-    if it and it.type == "session" then
+    if it and it.type == 'session' then
       M.close()
       if callbacks.on_delete then
         callbacks.on_delete(it.session)
@@ -572,15 +596,23 @@ function M.open_session_manager(items, callbacks)
     end
   end, keymap_opts)
 
-  vim.keymap.set("n", "q", function() M.close() end, keymap_opts)
-  vim.keymap.set("n", "<Esc>", function() M.close() end, keymap_opts)
+  vim.keymap.set('n', 'q', function()
+    M.close()
+  end, keymap_opts)
+  vim.keymap.set('n', '<Esc>', function()
+    M.close()
+  end, keymap_opts)
 
-  vim.api.nvim_create_autocmd("BufWipeout", {
+  vim.api.nvim_create_autocmd('BufWipeout', {
     buffer = buf,
     once = true,
     callback = function()
-      if active_win == win then active_win = nil end
-      if active_buf == buf then active_buf = nil end
+      if active_win == win then
+        active_win = nil
+      end
+      if active_buf == buf then
+        active_buf = nil
+      end
     end,
   })
 end
@@ -594,7 +626,7 @@ function M.open_input(on_submit, opts)
     if input_kind or opts.name then
       vim.api.nvim_set_current_win(input_win)
       if opts.name ~= input_kind then
-        vim.notify("Unwind: Save or close the open editor first.", vim.log.levels.WARN)
+        vim.notify('Unwind: Save or close the open editor first.', vim.log.levels.WARN)
       end
     else
       M.close_input()
@@ -609,20 +641,20 @@ function M.open_input(on_submit, opts)
   local editor_height = vim.o.lines
 
   if editor_width < 10 or editor_height < 5 then
-    vim.notify("Unwind: Terminal window is too small to display input window.", vim.log.levels.WARN)
+    vim.notify('Unwind: Terminal window is too small to display input window.', vim.log.levels.WARN)
     return
   end
 
   local buf = vim.api.nvim_create_buf(false, true)
   input_buf = buf
 
-  pcall(vim.api.nvim_buf_set_name, buf, "unwind://" .. (opts.name or "input") .. "/" .. buf)
-  vim.bo[buf].buftype = "acwrite"
-  vim.bo[buf].bufhidden = "wipe"
+  pcall(vim.api.nvim_buf_set_name, buf, 'unwind://' .. (opts.name or 'input') .. '/' .. buf)
+  vim.bo[buf].buftype = 'acwrite'
+  vim.bo[buf].bufhidden = 'wipe'
   vim.bo[buf].swapfile = false
   vim.bo[buf].buflisted = false
   if opts.text then
-    vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(opts.text, "\n", { plain = true }))
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(opts.text, '\n', { plain = true }))
     vim.bo[buf].modified = false
   end
 
@@ -634,15 +666,15 @@ function M.open_input(on_submit, opts)
   local col = math.max(0, math.floor((editor_width - win_width) / 2))
 
   local win_opts = {
-    relative = "editor",
+    relative = 'editor',
     width = win_width,
     height = win_height,
     row = row,
     col = col,
-    style = "minimal",
-    border = "rounded",
-    title = opts.title or " Unwind: Paste Stacktrace (<C-s> / :w to submit, q / <Esc> in normal mode to cancel) ",
-    title_pos = "center",
+    style = 'minimal',
+    border = 'rounded',
+    title = opts.title or ' Unwind: Paste Stacktrace (<C-s> / :w to submit, q / <Esc> in normal mode to cancel) ',
+    title_pos = 'center',
   }
 
   input_source_win = vim.api.nvim_get_current_win()
@@ -655,31 +687,37 @@ function M.open_input(on_submit, opts)
     input_buf = nil
     input_win = nil
     input_source_win = nil
-    vim.notify("Unwind: Could not open floating input window.", vim.log.levels.WARN)
+    vim.notify('Unwind: Could not open floating input window.', vim.log.levels.WARN)
     return
   end
   input_win = win
   input_kind = opts.name
 
-  vim.wo[win].winhighlight = "Normal:NormalFloat,FloatBorder:FloatBorder,CursorLine:PmenuSel"
+  vim.wo[win].winhighlight = 'Normal:NormalFloat,FloatBorder:FloatBorder,CursorLine:PmenuSel'
 
   local submitted = false
   local function submit()
-    if submitted then return end
+    if submitted then
+      return
+    end
     submitted = true
 
-    if not vim.api.nvim_buf_is_valid(buf) then return end
+    if not vim.api.nvim_buf_is_valid(buf) then
+      return
+    end
     local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
-    local text = table.concat(lines, "\n")
+    local text = table.concat(lines, '\n')
     if opts.retry_on_failure and on_submit(text) == false then
       submitted = false
       return
     end
     vim.bo[buf].modified = false
-    pcall(vim.cmd, "stopinsert")
+    pcall(vim.cmd, 'stopinsert')
 
     vim.schedule(function()
-      if input_session_id ~= current_session or not vim.api.nvim_buf_is_valid(buf) then return end
+      if input_session_id ~= current_session or not vim.api.nvim_buf_is_valid(buf) then
+        return
+      end
       M.close_input()
       if on_submit and not opts.retry_on_failure then
         on_submit(text)
@@ -689,28 +727,36 @@ function M.open_input(on_submit, opts)
 
   local keymap_opts = { noremap = true, silent = true, buffer = buf }
 
-  vim.keymap.set("n", "<C-s>", submit, keymap_opts)
-  vim.keymap.set("i", "<C-s>", submit, keymap_opts)
+  vim.keymap.set('n', '<C-s>', submit, keymap_opts)
+  vim.keymap.set('i', '<C-s>', submit, keymap_opts)
 
-  vim.keymap.set("n", "q", function() M.close_input() end, keymap_opts)
-  vim.keymap.set("n", "<Esc>", function() M.close_input() end, keymap_opts)
+  vim.keymap.set('n', 'q', function()
+    M.close_input()
+  end, keymap_opts)
+  vim.keymap.set('n', '<Esc>', function()
+    M.close_input()
+  end, keymap_opts)
 
-  vim.api.nvim_buf_create_user_command(buf, "W", submit, { desc = "Submit buffer contents" })
-  vim.api.nvim_buf_create_user_command(buf, "Write", submit, { desc = "Submit buffer contents" })
+  vim.api.nvim_buf_create_user_command(buf, 'W', submit, { desc = 'Submit buffer contents' })
+  vim.api.nvim_buf_create_user_command(buf, 'Write', submit, { desc = 'Submit buffer contents' })
 
-  vim.api.nvim_create_autocmd("BufWriteCmd", {
+  vim.api.nvim_create_autocmd('BufWriteCmd', {
     buffer = buf,
     callback = function()
       submit()
     end,
   })
 
-  vim.api.nvim_create_autocmd("BufWipeout", {
+  vim.api.nvim_create_autocmd('BufWipeout', {
     buffer = buf,
     once = true,
     callback = function()
-      if input_win == win then input_win = nil end
-      if input_buf == buf then input_buf = nil end
+      if input_win == win then
+        input_win = nil
+      end
+      if input_buf == buf then
+        input_buf = nil
+      end
     end,
   })
 end

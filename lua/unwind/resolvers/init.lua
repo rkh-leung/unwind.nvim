@@ -1,7 +1,7 @@
 -- lua/unwind/resolvers/init.lua
 -- Central resolver pipeline coordinating workspace, path_mappings, and language resolvers
 
-local workspace_resolver = require("unwind.resolvers.workspace")
+local workspace_resolver = require('unwind.resolvers.workspace')
 
 local M = {}
 
@@ -14,8 +14,8 @@ function M.compile_path_mappings(mappings)
   end
   local compiled = {}
   for prefix, target in pairs(mappings) do
-    local norm_prefix = prefix:gsub("\\", "/")
-    local norm_target = target:gsub("\\", "/")
+    local norm_prefix = prefix:gsub('\\', '/')
+    local norm_target = target:gsub('\\', '/')
     table.insert(compiled, {
       prefix = norm_prefix,
       target = norm_target,
@@ -44,50 +44,50 @@ local function resolve_path_mappings(raw_path, opts)
   local normalized = workspace_resolver.canonicalize_lexical(raw_path)
   local root = opts.root or vim.fn.getcwd()
   root = workspace_resolver.canonicalize_lexical(root)
-  if root:sub(-1) ~= "/" then
-    root = root .. "/"
+  if root:sub(-1) ~= '/' then
+    root = root .. '/'
   end
 
-  local is_windows = vim.fn.has("win32") == 1 or normalized:match("^%a:[/\\]") or root:match("^%a:[/\\]")
+  local is_windows = vim.fn.has('win32') == 1 or normalized:match('^%a:[/\\]') or root:match('^%a:[/\\]')
 
   for _, item in ipairs(compiled_mappings) do
     local norm_prefix = item.prefix
     local norm_target = item.target
 
     local is_match = false
-    local rest = ""
+    local rest = ''
 
     local check_norm = is_windows and normalized:lower() or normalized
     local check_prefix = is_windows and norm_prefix:lower() or norm_prefix
 
     if check_norm == check_prefix then
       is_match = true
-      rest = ""
-    elseif norm_prefix:sub(-1) == "/" and check_norm:sub(1, #norm_prefix) == check_prefix then
+      rest = ''
+    elseif norm_prefix:sub(-1) == '/' and check_norm:sub(1, #norm_prefix) == check_prefix then
       is_match = true
       rest = normalized:sub(#norm_prefix + 1)
-    elseif norm_prefix:sub(-1) ~= "/" and check_norm:sub(1, #norm_prefix + 1) == check_prefix .. "/" then
+    elseif norm_prefix:sub(-1) ~= '/' and check_norm:sub(1, #norm_prefix + 1) == check_prefix .. '/' then
       is_match = true
       rest = normalized:sub(#norm_prefix + 2)
     end
 
     if is_match then
-      if norm_target:sub(-1) == "/" and rest:sub(1, 1) == "/" then
+      if norm_target:sub(-1) == '/' and rest:sub(1, 1) == '/' then
         rest = rest:sub(2)
-      elseif norm_target:sub(-1) ~= "/" and rest:sub(1, 1) ~= "/" and norm_target ~= "" and rest ~= "" then
-        rest = "/" .. rest
+      elseif norm_target:sub(-1) ~= '/' and rest:sub(1, 1) ~= '/' and norm_target ~= '' and rest ~= '' then
+        rest = '/' .. rest
       end
       local candidate = workspace_resolver.canonicalize_lexical(norm_target .. rest)
-      candidate = candidate:gsub("^%./", "")
+      candidate = candidate:gsub('^%./', '')
 
       local resolved = candidate
-      if candidate:sub(1, 1) ~= "/" and not candidate:match("^%a:[/\\]") then
+      if candidate:sub(1, 1) ~= '/' and not candidate:match('^%a:[/\\]') then
         resolved = workspace_resolver.canonicalize_lexical(root .. candidate)
       end
       return {
         path = resolved,
         display = candidate,
-        kind = "path_mapping",
+        kind = 'path_mapping',
       }
     end
   end
@@ -104,7 +104,7 @@ end
 ---@param opts? { root?: string, path_mappings?: table<string, string>, compiled_mappings?: table[] }
 ---@return table? resolution
 function M.resolve(raw_path, opts)
-  if not raw_path or raw_path == "" then
+  if not raw_path or raw_path == '' then
     return nil
   end
 
@@ -117,9 +117,9 @@ function M.resolve(raw_path, opts)
     return {
       path = ws_res.path,
       display = ws_res.display,
-      kind = "workspace",
+      kind = 'workspace',
       external = false,
-      source_kind = "workspace",
+      source_kind = 'workspace',
     }
   end
 
@@ -127,19 +127,19 @@ function M.resolve(raw_path, opts)
   local map_res = resolve_path_mappings(raw_path, opts)
   if map_res then
     local stat = (vim.uv or vim.loop).fs_stat(map_res.path)
-    local exists = stat ~= nil and stat.type == "file"
+    local exists = stat ~= nil and stat.type == 'file'
     return {
       path = map_res.path,
       display = map_res.display,
-      kind = "path_mapping",
+      kind = 'path_mapping',
       external = false,
-      source_kind = "path_mapping",
+      source_kind = 'path_mapping',
       exists = exists,
     }
   end
 
   -- 3. Check language resolvers (Ruby)
-  local ok_ruby, ruby_resolver = pcall(require, "unwind.resolvers.ruby")
+  local ok_ruby, ruby_resolver = pcall(require, 'unwind.resolvers.ruby')
   if ok_ruby and ruby_resolver and ruby_resolver.resolve then
     local ruby_res = ruby_resolver.resolve(raw_path, { root = root })
     if ruby_res then
@@ -148,7 +148,7 @@ function M.resolve(raw_path, opts)
         display = raw_path, -- Keep original trace path or relative for display
         kind = ruby_res.kind,
         external = true,
-        source_kind = ruby_res.source_kind or ("ruby_" .. (ruby_res.kind or "gem")),
+        source_kind = ruby_res.source_kind or ('ruby_' .. (ruby_res.kind or 'gem')),
         resolution = ruby_res.resolution or {
           manager = ruby_res.manager,
           ruby_version = ruby_res.ruby_version,

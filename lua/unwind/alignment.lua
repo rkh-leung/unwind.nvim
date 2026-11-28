@@ -43,17 +43,23 @@ function M.weighted_increasing(candidates, size)
     local previous
     while position > 0 do
       local node = best[position]
-      if node and (not previous or node.total > previous.total) then previous = node end
+      if node and (not previous or node.total > previous.total) then
+        previous = node
+      end
       position = position - span[position]
     end
     candidate.previous = previous
     candidate.total = candidate.weight + (previous and previous.total or 0)
     position = candidate.right
     while position <= size do
-      if not best[position] or best[position].total < candidate.total then best[position] = candidate end
+      if not best[position] or best[position].total < candidate.total then
+        best[position] = candidate
+      end
       position = position + span[position]
     end
-    if not winner or candidate.total > winner.total then winner = candidate end
+    if not winner or candidate.total > winner.total then
+      winner = candidate
+    end
   end
   local reversed, result = {}, {}
   while winner do
@@ -75,16 +81,24 @@ local function split(first, last, other_first, other_last, matches, checkpoint)
   local forward, reverse = { [1] = 0 }, { [1] = 0 }
 
   local function step(front, k, d)
-    if d == 0 then return 0 end
+    if d == 0 then
+      return 0
+    end
     local left, right = front[k - 1], front[k + 1]
     local x = left and left + 1 or -1
-    if x > width or x - k > height then x = -1 end
-    if right and right - k <= height then x = math.max(x, right) end
+    if x > width or x - k > height then
+      x = -1
+    end
+    if right and right - k <= height then
+      x = math.max(x, right)
+    end
     return x
   end
 
   for d = 0, math.ceil((width + height) / 2) do
-    if checkpoint then checkpoint() end
+    if checkpoint then
+      checkpoint()
+    end
     for k = -d, d, 2 do
       local x = step(forward, k, d)
       local y = x - k
@@ -132,7 +146,9 @@ function M.align(count, other_count, matches, checkpoint)
     end
 
     local suffix = 0
-    while first <= last - suffix and other_first <= other_last - suffix
+    while
+      first <= last - suffix
+      and other_first <= other_last - suffix
       and matches(last - suffix, other_last - suffix)
     do
       suffix = suffix + 1

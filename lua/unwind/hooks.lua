@@ -2,7 +2,7 @@
 --- Extensibility and plugin hook registry for unwind.nvim
 --- Exposes extension points for resolvers, UI components, exporters, and lifecycle events.
 
-local events = require("unwind.events")
+local events = require('unwind.events')
 
 local M = {}
 
@@ -13,10 +13,10 @@ M._pickers = {}
 
 --- Known lifecycle event names
 M.events = {
-  "session_activated",
-  "session_created",
-  "session_changed",
-  "session_deleted",
+  'session_activated',
+  'session_created',
+  'session_changed',
+  'session_deleted',
 }
 
 local event_set = {}
@@ -28,14 +28,14 @@ end
 ---@param name string Unique resolver name
 ---@param resolver table Object implementing `resolve(frame, root)`
 function M.register_resolver(name, resolver)
-  if type(name) ~= "string" or name == "" then
-    error("Resolver name must be a non-empty string", 2)
+  if type(name) ~= 'string' or name == '' then
+    error('Resolver name must be a non-empty string', 2)
   end
   if M._resolvers[name] then
-    error(string.format("Resolver %q already registered – use a different name or unregister first", name), 2)
+    error(string.format('Resolver %q already registered – use a different name or unregister first', name), 2)
   end
-  if type(resolver) ~= "table" or type(resolver.resolve) ~= "function" then
-    error("Resolver must be a table with a `resolve(frame, root)` function", 2)
+  if type(resolver) ~= 'table' or type(resolver.resolve) ~= 'function' then
+    error('Resolver must be a table with a `resolve(frame, root)` function', 2)
   end
   M._resolvers[name] = resolver
 end
@@ -57,14 +57,14 @@ end
 ---@param name string
 ---@param component table Component implementation
 function M.register_ui_component(name, component)
-  if type(name) ~= "string" or name == "" then
-    error("UI component name must be a non-empty string", 2)
+  if type(name) ~= 'string' or name == '' then
+    error('UI component name must be a non-empty string', 2)
   end
   if M._ui_components[name] then
-    error(string.format("UI component %q already registered – use a different name or unregister first", name), 2)
+    error(string.format('UI component %q already registered – use a different name or unregister first', name), 2)
   end
-  if type(component) ~= "table" then
-    error("UI component must be a table", 2)
+  if type(component) ~= 'table' then
+    error('UI component must be a table', 2)
   end
   M._ui_components[name] = component
 end
@@ -86,14 +86,14 @@ end
 ---@param name string
 ---@param exporter table Object implementing `export(session, opts)`
 function M.register_exporter(name, exporter)
-  if type(name) ~= "string" or name == "" then
-    error("Exporter name must be a non-empty string", 2)
+  if type(name) ~= 'string' or name == '' then
+    error('Exporter name must be a non-empty string', 2)
   end
   if M._exporters[name] then
-    error(string.format("Exporter %q already registered – use a different name or unregister first", name), 2)
+    error(string.format('Exporter %q already registered – use a different name or unregister first', name), 2)
   end
-  if type(exporter) ~= "table" or type(exporter.export) ~= "function" then
-    error("Exporter must be a table with an `export(session, opts)` function", 2)
+  if type(exporter) ~= 'table' or type(exporter.export) ~= 'function' then
+    error('Exporter must be a table with an `export(session, opts)` function', 2)
   end
   M._exporters[name] = exporter
 end
@@ -115,14 +115,14 @@ end
 ---@param name string
 ---@param picker_fn fun(items: table[], actions: table)
 function M.register_picker(name, picker_fn)
-  if type(name) ~= "string" or name == "" then
-    error("Picker name must be a non-empty string", 2)
+  if type(name) ~= 'string' or name == '' then
+    error('Picker name must be a non-empty string', 2)
   end
   if M._pickers[name] then
-    error(string.format("Picker %q already registered – use a different name or unregister first", name), 2)
+    error(string.format('Picker %q already registered – use a different name or unregister first', name), 2)
   end
-  if type(picker_fn) ~= "function" then
-    error("Picker must be a function(items, actions)", 2)
+  if type(picker_fn) ~= 'function' then
+    error('Picker must be a function(items, actions)', 2)
   end
   M._pickers[name] = picker_fn
 end
@@ -173,14 +173,14 @@ end
 ---@param callback fun(payload: table)
 ---@return number listener_id
 function M.on_event(event, callback)
-  if type(event) ~= "string" or event == "" then
-    error("Event name must be a non-empty string", 2)
+  if type(event) ~= 'string' or event == '' then
+    error('Event name must be a non-empty string', 2)
   end
   if not event_set[event] then
-    error(string.format("Unknown event %q. Accepted events: %s", event, table.concat(M.events, ", ")), 2)
+    error(string.format('Unknown event %q. Accepted events: %s', event, table.concat(M.events, ', ')), 2)
   end
-  if type(callback) ~= "function" then
-    error("Event callback must be a function", 2)
+  if type(callback) ~= 'function' then
+    error('Event callback must be a function', 2)
   end
   return events.on(event, callback)
 end

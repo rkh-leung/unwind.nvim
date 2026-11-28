@@ -9,7 +9,9 @@ local uv = vim.uv or vim.loop
 ---@param path string
 ---@return boolean
 function M.exists(path)
-  if not path or path == "" then return false end
+  if not path or path == '' then
+    return false
+  end
   local stat = uv.fs_stat(path)
   return stat ~= nil
 end
@@ -18,9 +20,11 @@ end
 ---@param path string
 ---@return boolean
 function M.is_executable_file(path)
-  if not path or path == "" then return false end
+  if not path or path == '' then
+    return false
+  end
   local stat = uv.fs_stat(path)
-  return stat and (stat.type == "file" or stat.type == "link") or false
+  return stat and (stat.type == 'file' or stat.type == 'link') or false
 end
 
 --- Get environment variable safely
@@ -28,7 +32,7 @@ end
 ---@return string?
 function M.getenv(name)
   local val = os.getenv(name)
-  if val and val ~= "" then
+  if val and val ~= '' then
     return val
   end
   return nil

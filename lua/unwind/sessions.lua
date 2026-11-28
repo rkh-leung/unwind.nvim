@@ -1,10 +1,10 @@
 ---@module "unwind.sessions"
 --- Persistent session store, session lifecycle management, and mutation API.
 
-local events = require("unwind.events")
-local persistence = require("unwind.persistence")
-local git = require("unwind.git")
-local revisions = require("unwind.revisions")
+local events = require('unwind.events')
+local persistence = require('unwind.persistence')
+local git = require('unwind.git')
+local revisions = require('unwind.revisions')
 
 local M = {}
 
@@ -13,7 +13,7 @@ local session_id_seq = 0
 
 local function next_session_id()
   session_id_seq = session_id_seq + 1
-  return string.format("sess_%d_%s_%d", vim.fn.getpid(), tostring((vim.uv or vim.loop).hrtime()), session_id_seq)
+  return string.format('sess_%d_%s_%d', vim.fn.getpid(), tostring((vim.uv or vim.loop).hrtime()), session_id_seq)
 end
 
 local function alloc_frame_uid()
@@ -44,20 +44,20 @@ end
 ---@param frame table
 ---@return table
 local function normalize_frame(frame)
-  local path = frame.path or frame.resolved_path or frame.file or ""
-  local file = frame.file or frame.path or ""
+  local path = frame.path or frame.resolved_path or frame.file or ''
+  local file = frame.file or frame.path or ''
   local line = frame.line or 1
   local col = frame.col or frame.column or 1
-  local method = frame.method or ""
-  local origin = frame.origin or "stacktrace"
-  local raw_line = frame.raw_line or ""
+  local method = frame.method or ''
+  local origin = frame.origin or 'stacktrace'
+  local raw_line = frame.raw_line or ''
   local external = frame.external
   local source_kind = frame.source_kind
   local resolution = frame.resolution
   local note = frame.note
   if note ~= nil then
     note = vim.trim(tostring(note))
-    if note == "" then
+    if note == '' then
       note = nil
     end
   end
@@ -93,7 +93,8 @@ end
 
 local function capture(session, frame, ctx)
   if not frame.checkout and not frame.checkout_pending then
-    frame.checkout, frame.checkout_pending, frame.source_anchor, frame.method_anchor = revisions.capture(session, frame, ctx)
+    frame.checkout, frame.checkout_pending, frame.source_anchor, frame.method_anchor =
+      revisions.capture(session, frame, ctx)
   end
 end
 
@@ -101,7 +102,9 @@ end
 ---@param frame table
 ---@return table cloned
 function M.clone_frame(frame)
-  if not frame then return nil end
+  if not frame then
+    return nil
+  end
   local cloned = {}
   for k, v in pairs(frame) do
     cloned[k] = v
@@ -142,7 +145,9 @@ function M.prepare_create(opts, ctx, checkpoint)
   local raw_frames = {}
   if opts.frames then
     for index, f in ipairs(opts.frames) do
-      if checkpoint and index % 128 == 0 then checkpoint() end
+      if checkpoint and index % 128 == 0 then
+        checkpoint()
+      end
       local frame = normalize_frame(f)
       -- The incoming frame does not carry its previous session's repository baselines.
       frame.checkout, frame.checkout_pending, frame.original_location, frame.source_anchor = nil, nil, nil, nil
@@ -171,7 +176,9 @@ function M.prepare_create(opts, ctx, checkpoint)
   ctx = ctx or git.context()
   revisions.capture_primary(session, ctx)
   for _, frame in ipairs(raw_frames) do
-    if checkpoint then checkpoint() end
+    if checkpoint then
+      checkpoint()
+    end
     capture(session, frame, ctx)
   end
   return session
@@ -179,7 +186,7 @@ end
 
 function M.create(opts, ctx)
   local session = M.prepare_create(opts, ctx)
-  events.emit("session_created", session)
+  events.emit('session_created', session)
   return session
 end
 
@@ -216,7 +223,9 @@ local function mutate(session, apply, session_list)
         slot = index
       end
     end
-    if not slot then return false, "Saved session is no longer available." end
+    if not slot then
+      return false, 'Saved session is no longer available.'
+    end
     cached = session_list[slot]
   end
   local old_updated_at = session.updated_at
@@ -237,11 +246,11 @@ local function mutate(session, apply, session_list)
       session.updated_at = old_updated_at
       session.active_index = old_active_index
       session.checkout_revisions = old_revisions
-      return false, "Failed to persist mutation to disk"
+      return false, 'Failed to persist mutation to disk'
     end
   end
 
-  events.emit("session_changed", session)
+  events.emit('session_changed', session)
   return true, nil
 end
 
@@ -255,7 +264,8 @@ function M.prepare_resolved(session, ctx, checkpoint)
   for _, frame in ipairs(session.raw_frames or {}) do
     if resolved_pending(frame) then
       checkpoint()
-      frame.checkout, frame.checkout_pending, frame.source_anchor, frame.method_anchor = revisions.capture(session, frame, ctx)
+      frame.checkout, frame.checkout_pending, frame.source_anchor, frame.method_anchor =
+        revisions.capture(session, frame, ctx)
     end
   end
 end
@@ -268,10 +278,16 @@ function M.capture_resolved(session, session_list, ctx, draft)
       table.insert(pending, index)
     end
   end
-  if #pending == 0 then return true end
-  if not draft then ctx = ctx or git.context() end
+  if #pending == 0 then
+    return true
+  end
+  if not draft then
+    ctx = ctx or git.context()
+  end
   return mutate(session, function(s)
-    if draft then s.checkout_revisions = draft.checkout_revisions end
+    if draft then
+      s.checkout_revisions = draft.checkout_revisions
+    end
     for _, index in ipairs(pending) do
       local frame = s.raw_frames[index]
       if draft then
@@ -279,7 +295,8 @@ function M.capture_resolved(session, session_list, ctx, draft)
         frame.checkout, frame.checkout_pending = captured.checkout, captured.checkout_pending
         frame.source_anchor, frame.method_anchor = captured.source_anchor, captured.method_anchor
       else
-        frame.checkout, frame.checkout_pending, frame.source_anchor, frame.method_anchor = revisions.capture(s, frame, ctx)
+        frame.checkout, frame.checkout_pending, frame.source_anchor, frame.method_anchor =
+          revisions.capture(s, frame, ctx)
       end
     end
     return function()
@@ -296,7 +313,9 @@ function M.set_filter(session, enabled, session_list)
   local previous = session.filter_enabled
   return mutate(session, function(s)
     s.filter_enabled = enabled
-    return function() s.filter_enabled = previous end
+    return function()
+      s.filter_enabled = previous
+    end
   end, session_list)
 end
 
@@ -304,7 +323,9 @@ function M.set_runtime_revision(session, sha, session_list)
   local previous = session.runtime_sha
   return mutate(session, function(s)
     s.runtime_sha = sha
-    return function() s.runtime_sha = previous end
+    return function()
+      s.runtime_sha = previous
+    end
   end, session_list)
 end
 
@@ -315,8 +336,8 @@ end
 ---@return boolean ok
 ---@return string? err
 function M.set_note(session, text, session_list)
-  local note = text:gsub("\r\n", "\n"):gsub("\r", "\n")
-  if vim.trim(note) == "" then
+  local note = text:gsub('\r\n', '\n'):gsub('\r', '\n')
+  if vim.trim(note) == '' then
     note = nil
   end
   if note == session.note then
@@ -324,12 +345,14 @@ function M.set_note(session, text, session_list)
   end
 
   if session.saved and not session_list then
-    return false, "Saved session is no longer available."
+    return false, 'Saved session is no longer available.'
   end
   local previous = session.note
   return mutate(session, function(s)
     s.note = note
-    return function() s.note = previous end
+    return function()
+      s.note = previous
+    end
   end, session_list)
 end
 
@@ -368,7 +391,7 @@ function M.get_project_frame_count(session, root, ignore_patterns)
   if not session or not session.raw_frames then
     return 0
   end
-  local collector = require("unwind.collector")
+  local collector = require('unwind.collector')
   local sess_root = session.root or root or vim.fs.normalize(vim.fn.getcwd())
   local count = 0
   for _, f in ipairs(session.raw_frames) do
@@ -383,7 +406,10 @@ function M.get_project_frame_count(session, root, ignore_patterns)
         is_vendor = true
       elseif f.resolved_path then
         is_vendor = false
-      elseif collector.is_vendor_or_ignored(f.file, ignore_patterns, sess_root) or collector.is_vendor_or_ignored(f.path, ignore_patterns, sess_root) then
+      elseif
+        collector.is_vendor_or_ignored(f.file, ignore_patterns, sess_root)
+        or collector.is_vendor_or_ignored(f.path, ignore_patterns, sess_root)
+      then
         is_vendor = true
       end
     end
@@ -402,7 +428,9 @@ end
 ---@param session_list? table[]
 ---@return boolean ok
 function M.add_frame(session, frame, index, session_list)
-  if not session then return false end
+  if not session then
+    return false
+  end
   local normalized = normalize_frame(frame)
   return mutate(session, function(s)
     capture(s, normalized, git.context())
@@ -423,7 +451,9 @@ end
 ---@param session_list? table[]
 ---@return boolean ok
 function M.add_frames(session, frames, session_list)
-  if not session or not frames then return false end
+  if not session or not frames then
+    return false
+  end
   local normalized_list = {}
   for _, f in ipairs(frames) do
     table.insert(normalized_list, normalize_frame(f))
@@ -483,7 +513,7 @@ function M.update_frame(session, index, new_frame, session_list)
     capture(s, normalized, git.context())
     local previous = s.raw_frames[index]
     -- Update existing table in-place if previous is a table, preserving table reference identity
-    if type(previous) == "table" and type(normalized) == "table" then
+    if type(previous) == 'table' and type(normalized) == 'table' then
       local old_copy = {}
       for k, v in pairs(previous) do
         old_copy[k] = v
@@ -514,7 +544,9 @@ function M.set_frame_note(session, index, note, session_list)
   local previous = frame.note
   return mutate(session, function()
     frame.note = note
-    return function() frame.note = previous end
+    return function()
+      frame.note = previous
+    end
   end, session_list)
 end
 
@@ -525,7 +557,9 @@ end
 ---@param session_list? table[]
 ---@return boolean ok
 function M.move_frame(session, from_idx, to_idx, session_list)
-  if not session or not session.raw_frames then return false end
+  if not session or not session.raw_frames then
+    return false
+  end
   local total = #session.raw_frames
   if from_idx < 1 or from_idx > total or to_idx < 1 or to_idx > total or from_idx == to_idx then
     return false
@@ -555,7 +589,7 @@ end
 ---@return any err
 function M.replace_frames(session, new_raw_frames, session_list)
   if not session or not new_raw_frames then
-    return false, "Invalid session or new_raw_frames"
+    return false, 'Invalid session or new_raw_frames'
   end
 
   local normalized_list = {}
@@ -564,13 +598,17 @@ function M.replace_frames(session, new_raw_frames, session_list)
     local frame = normalize_frame(f)
     frame.location_status = f.location_status
     table.insert(normalized_list, frame)
-    if not f.uid then table.insert(new_locations, frame) end
+    if not f.uid then
+      table.insert(new_locations, frame)
+    end
   end
 
   return mutate(session, function(s)
     if #new_locations > 0 then
       local ctx = git.context()
-      for _, frame in ipairs(new_locations) do capture(s, frame, ctx) end
+      for _, frame in ipairs(new_locations) do
+        capture(s, frame, ctx)
+      end
     end
     local old_raw_frames = s.raw_frames
     local old_active = s.active_index
@@ -597,11 +635,11 @@ end
 ---@return string? error_message
 function M.save_working(session, name, sessions, root)
   if session._persisted_size or vim.tbl_contains(sessions, session) then
-    return false, "Session is already saved. Rename it in the session manager."
+    return false, 'Session is already saved. Rename it in the session manager.'
   end
-  local trimmed = vim.trim(name or "")
-  if trimmed == "" then
-    return false, "Session name cannot be empty."
+  local trimmed = vim.trim(name or '')
+  if trimmed == '' then
+    return false, 'Session name cannot be empty.'
   end
 
   for _, s in ipairs(sessions) do
@@ -637,10 +675,10 @@ function M.save_working(session, name, sessions, root)
     session.transient = old_transient
     session.root = old_root
     session.updated_at = old_updated_at
-    return false, "Failed to write session to disk."
+    return false, 'Failed to write session to disk.'
   end
 
-  events.emit("session_changed", session)
+  events.emit('session_changed', session)
   return true, nil
 end
 
@@ -652,9 +690,9 @@ end
 ---@return boolean success
 ---@return string? error_message
 function M.rename(session, new_name, sessions, root)
-  local trimmed = vim.trim(new_name or "")
-  if trimmed == "" then
-    return false, "Session name cannot be empty."
+  local trimmed = vim.trim(new_name or '')
+  if trimmed == '' then
+    return false, 'Session name cannot be empty.'
   end
 
   for _, s in ipairs(sessions) do
@@ -671,10 +709,10 @@ function M.rename(session, new_name, sessions, root)
     -- Rollback
     session.name = old_name
     session.updated_at = old_updated_at
-    return false, "Failed to persist session rename."
+    return false, 'Failed to persist session rename.'
   end
 
-  events.emit("session_changed", session)
+  events.emit('session_changed', session)
   return true, nil
 end
 
@@ -714,7 +752,7 @@ function M.delete(session, sessions, root)
     return false
   end
 
-  events.emit("session_deleted", session)
+  events.emit('session_deleted', session)
   return true
 end
 

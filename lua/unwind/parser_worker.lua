@@ -2,9 +2,9 @@
 -- Standalone worker script executed in a separate Neovim / Lua process for async parsing.
 -- Receives raw stacktrace via stdin, parses it, and writes JSON to stdout.
 
-local parser = require("unwind.parser")
+local parser = require('unwind.parser')
 
-local input = io.read("*a") or ""
+local input = io.read('*a') or ''
 local frames = parser.parse(input)
 local encoded = vim.json.encode(frames)
 io.write(encoded)

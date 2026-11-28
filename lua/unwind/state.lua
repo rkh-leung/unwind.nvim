@@ -1,8 +1,8 @@
 -- lua/unwind/state.lua
 -- Centralized runtime state container for active sessions and multi-root project sessions
 
-local persistence = require("unwind.persistence")
-local sessions = require("unwind.sessions")
+local persistence = require('unwind.persistence')
+local sessions = require('unwind.sessions')
 
 local M = {}
 
@@ -81,13 +81,13 @@ end
 --- Delegates top-level queries (unwind.state.frames, unwind.state.root, etc.)
 M.compat = setmetatable({}, {
   __index = function(_, k)
-    if k == "root" then
+    if k == 'root' then
       return M.raw.root or (M.raw.active_session and M.raw.active_session.root)
-    elseif k == "sessions" then
+    elseif k == 'sessions' then
       return M.raw.sessions
-    elseif k == "sessions_loaded" then
+    elseif k == 'sessions_loaded' then
       return M.raw.sessions_loaded
-    elseif k == "active_session" then
+    elseif k == 'active_session' then
       return M.raw.active_session
     elseif M.raw.active_session and M.raw.active_session[k] ~= nil then
       return M.raw.active_session[k]
@@ -95,16 +95,16 @@ M.compat = setmetatable({}, {
     return M.raw[k]
   end,
   __newindex = function(_, k, v)
-    if k == "root" then
+    if k == 'root' then
       M.set_root(v)
-    elseif k == "sessions" then
+    elseif k == 'sessions' then
       M.raw.sessions = v
       if M.raw.sessions_root then
         M.sessions_by_root[M.raw.sessions_root] = v
       end
-    elseif k == "sessions_loaded" then
+    elseif k == 'sessions_loaded' then
       M.raw.sessions_loaded = v
-    elseif k == "active_session" then
+    elseif k == 'active_session' then
       M.raw.active_session = v
     else
       if not M.raw.active_session then

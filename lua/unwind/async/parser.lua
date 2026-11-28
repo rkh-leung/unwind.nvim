@@ -6,14 +6,14 @@ local M = {}
 
 local uv = vim.uv or vim.loop
 
-local worker_path = vim.api.nvim_get_runtime_file("lua/unwind/parser_worker.lua", false)[1]
-if not worker_path or worker_path == "" then
+local worker_path = vim.api.nvim_get_runtime_file('lua/unwind/parser_worker.lua', false)[1]
+if not worker_path or worker_path == '' then
   -- Fallback to relative resolution if runtime lookup didn't find it
-  local candidate = "lua/unwind/parser_worker.lua"
+  local candidate = 'lua/unwind/parser_worker.lua'
   if uv.fs_stat(candidate) then
-    worker_path = vim.fs.normalize(vim.fn.fnamemodify(candidate, ":p"))
+    worker_path = vim.fs.normalize(vim.fn.fnamemodify(candidate, ':p'))
   else
-    error("Unable to locate parser_worker.lua – async parser cannot start")
+    error('Unable to locate parser_worker.lua – async parser cannot start')
   end
 end
 
@@ -25,7 +25,9 @@ local last_handle = nil
 function M.cancel(handle)
   local target = handle or last_handle
   if target and not target:is_closing() then
-    pcall(function() target:kill("sigterm") end)
+    pcall(function()
+      target:kill('sigterm')
+    end)
     if target == last_handle then
       last_handle = nil
     end
@@ -39,14 +41,16 @@ end
 ---@param cb fun(frames: table[]?, err: string?) Completion callback
 ---@return userdata? handle Process handle for cancellation
 function M.parse_async(text, cb)
-  if not text or text == "" then
-    vim.schedule(function() cb({}) end)
+  if not text or text == '' then
+    vim.schedule(function()
+      cb({})
+    end)
     return nil
   end
 
   -- Cancel any previous background parse so we don't accumulate zombies
   if last_handle and not last_handle:is_closing() then
-    last_handle:kill("sigterm")
+    last_handle:kill('sigterm')
     last_handle = nil
   end
 
@@ -61,19 +65,29 @@ function M.parse_async(text, cb)
 
   -- Spawn a persistent-process worker that runs parser_worker.lua located via runtime lookup.
   local handle
-  handle = uv.spawn("nvim", {
+  handle = uv.spawn('nvim', {
     args = {
-      "--headless",
-      "-u", "NONE",
-      "-i", "NONE",
-      "--cmd", "set runtimepath^=" .. vim.fn.escape(vim.fn.fnameescape(rtp_entry), ","),
-      "-l", worker_path,
+      '--headless',
+      '-u',
+      'NONE',
+      '-i',
+      'NONE',
+      '--cmd',
+      'set runtimepath^=' .. vim.fn.escape(vim.fn.fnameescape(rtp_entry), ','),
+      '-l',
+      worker_path,
     },
     stdio = { stdin, stdout, stderr },
   }, function(code, signal)
-    if stdout then stdout:close() end
-    if stderr then stderr:close() end
-    if handle and not handle:is_closing() then handle:close() end
+    if stdout then
+      stdout:close()
+    end
+    if stderr then
+      stderr:close()
+    end
+    if handle and not handle:is_closing() then
+      handle:close()
+    end
     if handle == last_handle then
       last_handle = nil
     end
@@ -83,47 +97,57 @@ function M.parse_async(text, cb)
       return
     end
 
-    local out_str = table.concat(stdout_chunks, "")
-    local err_str = table.concat(stderr_chunks, "")
+    local out_str = table.concat(stdout_chunks, '')
+    local err_str = table.concat(stderr_chunks, '')
 
     vim.schedule(function()
       if code ~= 0 then
         -- Fallback to in-process synchronous parse on failure
-        local fallback_parser = require("unwind.parser")
+        local fallback_parser = require('unwind.parser')
         local ok, frames = pcall(fallback_parser.parse, text)
         if ok and frames then
           cb(frames)
         else
-          cb(nil, err_str ~= "" and err_str or ("Worker exited with code " .. tostring(code)))
+          cb(nil, err_str ~= '' and err_str or ('Worker exited with code ' .. tostring(code)))
         end
         return
       end
 
       local ok, frames = pcall(vim.json.decode, out_str)
-      if ok and type(frames) == "table" then
+      if ok and type(frames) == 'table' then
         cb(frames)
       else
-        local fallback_parser = require("unwind.parser")
+        local fallback_parser = require('unwind.parser')
         local f_ok, f_frames = pcall(fallback_parser.parse, text)
         if f_ok and f_frames then
           cb(f_frames)
         else
-          cb(nil, "Failed to decode parser output: " .. tostring(frames))
+          cb(nil, 'Failed to decode parser output: ' .. tostring(frames))
         end
       end
     end)
   end)
 
   if not handle then
-    if stdout then stdout:close() end
-    if stderr then stderr:close() end
-    if stdin then stdin:close() end
+    if stdout then
+      stdout:close()
+    end
+    if stderr then
+      stderr:close()
+    end
+    if stdin then
+      stdin:close()
+    end
     last_handle = nil
     -- Fallback to in-process synchronous parsing
-    local fallback_parser = require("unwind.parser")
+    local fallback_parser = require('unwind.parser')
     local ok, frames = pcall(fallback_parser.parse, text)
     vim.schedule(function()
-      if ok then cb(frames) else cb(nil, tostring(frames)) end
+      if ok then
+        cb(frames)
+      else
+        cb(nil, tostring(frames))
+      end
     end)
     return nil
   end

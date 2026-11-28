@@ -7,7 +7,9 @@ local M = {}
 ---@param collection table
 ---@return table
 function M.prepare_for_persistence(collection)
-  if not collection then return {} end
+  if not collection then
+    return {}
+  end
   return {
     files = collection.files or {},
     frames = collection.frames or {},

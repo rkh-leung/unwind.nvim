@@ -1,17 +1,17 @@
 ---@module "unwind.collector.data"
 --- Pure data logic for file deduplication, frame grouping, and vendor filtering.
 
-local path_util = require("unwind.path")
+local path_util = require('unwind.path')
 
 local M = {}
 
 --- Default ignore patterns (substrings)
 M.default_ignore_patterns = {
-  "shared/bundle/",
-  "vendor/bundle/",
-  "/gems/",
-  "node_modules/",
-  "^/usr/",
+  'shared/bundle/',
+  'vendor/bundle/',
+  '/gems/',
+  'node_modules/',
+  '^/usr/',
 }
 
 --- Checks if a file path matches any pattern in the ignore list.
@@ -27,7 +27,7 @@ function M.is_ignored_path(fpath, patterns)
       return true
     end
     -- If pattern looks like a Lua regex pattern (e.g. ^/usr/), check with pcall
-    if pattern:find("[^%w%s%./_%-]") then
+    if pattern:find('[^%w%s%./_%-]') then
       local ok, pat_matched = pcall(string.find, fpath, pattern)
       if ok and pat_matched then
         return true
@@ -45,13 +45,13 @@ end
 function M.is_outside_workspace(fpath, workspace_root, is_windows)
   local norm = path_util.canonicalize(fpath)
   if not path_util.is_absolute(norm) then
-    norm = path_util.canonicalize(workspace_root .. "/" .. norm)
+    norm = path_util.canonicalize(workspace_root .. '/' .. norm)
   end
 
   local check_root = is_windows and workspace_root:lower() or workspace_root
   local check_norm = is_windows and norm:lower() or norm
 
-  local is_in_workspace = (check_norm == check_root) or vim.startswith(check_norm, check_root .. "/")
+  local is_in_workspace = (check_norm == check_root) or vim.startswith(check_norm, check_root .. '/')
   return not is_in_workspace
 end
 
@@ -170,7 +170,7 @@ function M.collect(frames, opts)
         navigable = frame.navigable ~= false,
         primary_line = frame.line,
         primary_col = frame.col or 1,
-        primary_method = frame.method or "",
+        primary_method = frame.method or '',
         primary_frame_index = frame_idx,
         total_frames = 1,
         frames = { frame },

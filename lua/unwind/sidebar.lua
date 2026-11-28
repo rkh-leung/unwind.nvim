@@ -2,8 +2,8 @@
 --- Window-layout controller for the persistent right-hand vertical split call-trace sidebar.
 --- Delegates buffer creation, rendering, and synchronization to unwind.buffer.
 
-local buffer_mod = require("unwind.buffer")
-local ui = require("unwind.ui")
+local buffer_mod = require('unwind.buffer')
+local ui = require('unwind.ui')
 
 local M = {}
 
@@ -14,7 +14,7 @@ function M.is_sidebar_window(win)
   win = win or vim.api.nvim_get_current_win()
   if vim.api.nvim_win_is_valid(win) then
     local buf = vim.api.nvim_win_get_buf(win)
-    if vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].filetype == "unwind" then
+    if vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].filetype == 'unwind' then
       return true
     end
   end
@@ -33,7 +33,10 @@ end
 function M.get_sidebar_win(tab)
   tab = tab or vim.api.nvim_get_current_tabpage()
   local win = vim.t[tab].unwind_sidebar_win
-  if win and vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_tabpage(win) == tab
+  if
+    win
+    and vim.api.nvim_win_is_valid(win)
+    and vim.api.nvim_win_get_tabpage(win) == tab
     and vim.api.nvim_win_get_buf(win) == buffer_mod.get()
   then
     return win
@@ -42,12 +45,14 @@ function M.get_sidebar_win(tab)
 end
 
 local function is_comparison_window(win)
-  return vim.bo[vim.api.nvim_win_get_buf(win)].filetype == "unwindcompare"
+  return vim.bo[vim.api.nvim_win_get_buf(win)].filetype == 'unwindcompare'
 end
 
 local function is_source_window(win)
-  return vim.api.nvim_win_is_valid(win) and not M.is_sidebar_window(win)
-    and not is_comparison_window(win) and not ui.is_floating(win)
+  return vim.api.nvim_win_is_valid(win)
+    and not M.is_sidebar_window(win)
+    and not is_comparison_window(win)
+    and not ui.is_floating(win)
 end
 
 --- Get a source window in the current tab
@@ -55,7 +60,9 @@ end
 function M.get_source_window()
   local tab = vim.api.nvim_get_current_tabpage()
   local remembered_source_win = vim.t[tab].unwind_source_win
-  if remembered_source_win and is_source_window(remembered_source_win)
+  if
+    remembered_source_win
+    and is_source_window(remembered_source_win)
     and vim.api.nvim_win_get_tabpage(remembered_source_win) == tab
   then
     return remembered_source_win
@@ -80,7 +87,7 @@ function M.ensure_source_window()
     end
 
     -- If sidebar is the only normal window, create a new split
-    vim.cmd("leftabove vnew")
+    vim.cmd('leftabove vnew')
     local new_win = vim.api.nvim_get_current_win()
     if new_win and new_win ~= cur_win then
       vim.t.unwind_source_win = new_win
@@ -99,7 +106,9 @@ function M.close_view(win)
   end
 
   -- A full-window trace may be the tab's last split.
-  local alternate = vim.api.nvim_win_call(win, function() return vim.fn.bufnr("#") end)
+  local alternate = vim.api.nvim_win_call(win, function()
+    return vim.fn.bufnr('#')
+  end)
   if alternate <= 0 or alternate == buffer_mod.get() or not vim.api.nvim_buf_is_valid(alternate) then
     alternate = vim.api.nvim_create_buf(true, false)
   end
@@ -191,7 +200,7 @@ function M.open(session, opts)
   if not sidebar_win then
     -- Create vertical right split
     local width = 36
-    vim.cmd(string.format("botright vertical %d split", width))
+    vim.cmd(string.format('botright vertical %d split', width))
     sidebar_win = vim.api.nvim_get_current_win()
     vim.api.nvim_win_set_buf(sidebar_win, buf)
     vim.t.unwind_sidebar_win = sidebar_win

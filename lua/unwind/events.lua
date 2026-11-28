@@ -39,7 +39,7 @@ function M.emit(event, ...)
     return
   end
   for _, callback in pairs(listeners[event]) do
-    if type(callback) == "function" then
+    if type(callback) == 'function' then
       pcall(callback, ...)
     end
   end

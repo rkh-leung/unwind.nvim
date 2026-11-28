@@ -1,46 +1,55 @@
-local env = require("tests.helpers.environment")
+local env = require('tests.helpers.environment')
 local isolated = env.setup_isolated_env()
-local root = (vim.uv or vim.loop).fs_realpath(env.create_temp_dir("unwind_method_shift_"))
-local file = root .. "/billing.lua"
+local root = (vim.uv or vim.loop).fs_realpath(env.create_temp_dir('unwind_method_shift_'))
+local file = root .. '/billing.lua'
 local original_dir = vim.fn.getcwd()
 local api = vim.api
-local unwind = require("unwind")
-local state = require("unwind.state")
-local sessions = require("unwind.sessions")
-local trace = require("unwind.buffer")
-local sidebar = require("unwind.sidebar")
-local export = require("unwind.export")
-local persistence = require("unwind.persistence")
+local unwind = require('unwind')
+local state = require('unwind.state')
+local sessions = require('unwind.sessions')
+local trace = require('unwind.buffer')
+local sidebar = require('unwind.sidebar')
+local export = require('unwind.export')
+local persistence = require('unwind.persistence')
 
-local method = { "local function process_data(value)", "  local total = value + 1", "  return total", "end" }
-local shifted = vim.list_extend({ "-- added above the method", "" }, method)
+local method = { 'local function process_data(value)', '  local total = value + 1', '  return total', 'end' }
+local shifted = vim.list_extend({ '-- added above the method', '' }, method)
 local function write(lines)
   assert(vim.fn.writefile(lines, file) == 0)
 end
 local function has(text, pattern)
-  assert(text:find(pattern, 1, true), pattern .. " missing from " .. text)
+  assert(text:find(pattern, 1, true), pattern .. ' missing from ' .. text)
 end
 local function git(...)
-  local args = { "git", "-C", root, "-c", "user.name=Unwind Test", "-c", "user.email=test@example.invalid",
-    "-c", "commit.gpgsign=false" }
+  local args = {
+    'git',
+    '-C',
+    root,
+    '-c',
+    'user.name=Unwind Test',
+    '-c',
+    'user.email=test@example.invalid',
+    '-c',
+    'commit.gpgsign=false',
+  }
   vim.list_extend(args, { ... })
   local result = vim.system(args, { text = true }):wait()
   assert(result.code == 0, result.stderr)
   return vim.trim(result.stdout)
 end
 local function commit(message)
-  git("add", "billing.lua")
-  git("commit", "-m", message)
-  return git("rev-parse", "HEAD")
+  git('add', 'billing.lua')
+  git('commit', '-m', message)
+  return git('rev-parse', 'HEAD')
 end
 local function lines(buf)
-  return table.concat(api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
+  return table.concat(api.nvim_buf_get_lines(buf, 0, -1, false), '\n')
 end
 local function disk_frame()
   return sessions.load(root)[1].raw_frames[1]
 end
 
-vim.cmd.runtime("plugin/unwind.lua")
+vim.cmd.runtime('plugin/unwind.lua')
 unwind.setup({ confirm_sync = false })
 vim.cmd.cd(vim.fn.fnameescape(root))
 state.set_root(root)
@@ -48,27 +57,30 @@ vim.o.autoread = true
 write(method)
 vim.cmd.edit(file)
 local source = api.nvim_get_current_buf()
-local captured_text = "billing.lua:2:3 in process_data"
+local captured_text = 'billing.lua:2:3 in process_data'
 local session = sessions.create({
   root = root,
-  frames = { { file = "billing.lua", line = 2, col = 3, method = "process_data", note = "Keep me",
-    raw_line = captured_text } },
+  frames = {
+    { file = 'billing.lua', line = 2, col = 3, method = 'process_data', note = 'Keep me', raw_line = captured_text },
+  },
 })
-assert(sessions.save_working(session, "Process data", state.ensure_sessions_loaded(root), root))
+assert(sessions.save_working(session, 'Process data', state.ensure_sessions_loaded(root), root))
 unwind.activate_session(session)
 local original = session.raw_frames[1]
 assert(original.method_anchor.offset == 1 and #original.method_anchor.digest == 64)
 assert(vim.deep_equal(original.method_anchor, disk_frame().method_anchor))
 local trace_buf = api.nvim_win_get_buf(assert(sidebar.get_sidebar_win()))
 
-print("--> Legacy frames and unavailable parsers fall back to the recorded line")
-local revisions = require("unwind.revisions")
-local git_context = require("unwind.git").context
-local legacy = vim.tbl_extend("force", {}, original)
+print('--> Legacy frames and unavailable parsers fall back to the recorded line')
+local revisions = require('unwind.revisions')
+local git_context = require('unwind.git').context
+local legacy = vim.tbl_extend('force', {}, original)
 legacy.method_anchor = nil
 assert(not revisions.check(session, legacy, git_context()).stale)
 local get_parser = vim.treesitter.get_string_parser
-vim.treesitter.get_string_parser = function() error("parser unavailable") end
+vim.treesitter.get_string_parser = function()
+  error('parser unavailable')
+end
 assert(not revisions.check(session, original, git_context()).stale)
 write(shifted)
 local unverifiable = revisions.check(session, original, git_context())
@@ -76,13 +88,15 @@ vim.treesitter.get_string_parser = get_parser
 assert(unverifiable.stale and not unverifiable.line)
 assert(revisions.check(session, legacy, git_context()).stale)
 write(method)
-vim.cmd("edit!")
+vim.cmd('edit!')
 
-print("--> Saving source updates the sidebar and navigation without updating persisted coordinates")
+print('--> Saving source updates the sidebar and navigation without updating persisted coordinates')
 local system = vim.system
 local git_calls = 0
 vim.system = function(args, ...)
-  if args[1] == "git" then git_calls = git_calls + 1 end
+  if args[1] == 'git' then
+    git_calls = git_calls + 1
+  end
   return system(args, ...)
 end
 local source_win = api.nvim_get_current_win()
@@ -90,109 +104,111 @@ api.nvim_buf_set_lines(source, 0, 0, false, { shifted[1], shifted[2] })
 vim.cmd.write()
 vim.system = system
 assert(git_calls == 0 and api.nvim_get_current_win() == source_win)
-has(lines(trace_buf), ":4~")
+has(lines(trace_buf), ':4~')
 assert(not vim.bo[trace_buf].modified and not session.raw_frames[1].location_status.stale)
 assert(disk_frame().line == 2 and original.line == 2)
 local selected, opened = unwind.jump_to_frame(1)
 assert(selected and opened and vim.deep_equal(api.nvim_win_get_cursor(0), { 4, 2 }))
-require("unwind.navigation").quickfix(session)
+require('unwind.navigation').quickfix(session)
 local item = vim.fn.getqflist()[1]
 assert(item.valid == 1 and item.lnum == 4)
 vim.cmd.cclose()
 -- Closing quickfix can return to the trace sidebar on Neovim 0.10.
 api.nvim_set_current_win(source_win)
 local report = export.build(session)
-has(table.concat(report.lines, "\n"), "Current line: 4 (unchanged method)")
+has(table.concat(report.lines, '\n'), 'Current line: 4 (unchanged method)')
 assert(report.manifest.unavailable_sources == 1)
 
-print("--> A stale preview and an unsaved source edit each prevent syncing")
-api.nvim_buf_set_lines(source, 4, 5, false, { "  return total + 1" })
+print('--> A stale preview and an unsaved source edit each prevent syncing')
+api.nvim_buf_set_lines(source, 4, 5, false, { '  return total + 1' })
 assert(not trace.synchronize(trace_buf, session) and disk_frame().line == 2)
-vim.cmd("edit!")
+vim.cmd('edit!')
 local changed = vim.deepcopy(shifted)
-changed[5] = "  return total + 1"
+changed[5] = '  return total + 1'
 write(changed)
 assert(not trace.synchronize(trace_buf, session) and disk_frame().line == 2)
 write(shifted)
-vim.cmd("edit!")
+vim.cmd('edit!')
 vim.cmd.UnwindRefresh()
 
-print("--> Sync persists verified coordinates and staged edits in one transaction")
-api.nvim_buf_set_lines(trace_buf, -1, -1, false, { "billing.lua:5" })
+print('--> Sync persists verified coordinates and staged edits in one transaction')
+api.nvim_buf_set_lines(trace_buf, -1, -1, false, { 'billing.lua:5' })
 local save = persistence.save
-persistence.save = function() return false end
+persistence.save = function()
+  return false
+end
 assert(not trace.synchronize(trace_buf, session))
 persistence.save = save
 assert(session.raw_frames[1] == original and disk_frame().line == 2 and vim.bo[trace_buf].modified)
 api.nvim_set_current_win(assert(sidebar.get_sidebar_win()))
-vim.cmd("normal =")
+vim.cmd('normal =')
 assert(#session.raw_frames == 2)
 local synced = disk_frame()
 assert(synced.line == 4 and synced.original_location.line == 2 and synced.col == 3)
-assert(synced.note == "Keep me" and synced.raw_line == captured_text and synced.origin == original.origin)
+assert(synced.note == 'Keep me' and synced.raw_line == captured_text and synced.origin == original.origin)
 assert(session.raw_frames[1].uid == original.uid and not vim.bo[trace_buf].modified)
-assert(not lines(trace_buf):find(":4~", 1, true))
+assert(not lines(trace_buf):find(':4~', 1, true))
 
-print("--> External edits and reopen use the verified disk source")
+print('--> External edits and reopen use the verified disk source')
 unwind.clear()
 state.reset()
 state.set_root(root)
 session = state.ensure_sessions_loaded(root)[1]
-local twice_shifted = vim.list_extend({ "-- another insertion" }, shifted)
+local twice_shifted = vim.list_extend({ '-- another insertion' }, shifted)
 write(twice_shifted)
 unwind.activate_session(session)
-has(lines(trace_buf), ":5~")
+has(lines(trace_buf), ':5~')
 assert(disk_frame().line == 4 and session.raw_frames[1].location_status.line == 5)
 assert(api.nvim_get_current_buf() == source and api.nvim_win_get_cursor(0)[1] == 5)
-api.nvim_buf_set_lines(source, 0, -1, false, { "-- outdated buffer" })
+api.nvim_buf_set_lines(source, 0, -1, false, { '-- outdated buffer' })
 vim.bo[source].modified = false
 write(shifted)
 report = export.build(session)
-has(table.concat(report.lines, "\n"), "return total")
-assert(report.manifest.unavailable_sources == 0, "verified export without Git uses disk when the buffer is outdated")
-vim.cmd("edit!")
+has(table.concat(report.lines, '\n'), 'return total')
+assert(report.manifest.unavailable_sources == 0, 'verified export without Git uses disk when the buffer is outdated')
+vim.cmd('edit!')
 
-print("--> Changed, ambiguous and missing methods require review")
+print('--> Changed, ambiguous and missing methods require review')
 write(changed)
 vim.cmd.UnwindRefresh()
 local status = session.raw_frames[1].location_status
 assert(status.stale and not status.line)
-has(status.reason, "recorded method changed")
-has(lines(trace_buf), ":4!")
+has(status.reason, 'recorded method changed')
+has(lines(trace_buf), ':4!')
 local duplicate = vim.list_extend(vim.deepcopy(changed), method)
 write(duplicate)
 vim.cmd.UnwindRefresh()
 status = session.raw_frames[1].location_status
 assert(status.stale and not status.line)
-has(status.reason, "Several methods")
-assert(vim.fn.rename(file, root .. "/renamed.lua") == 0)
+has(status.reason, 'Several methods')
+assert(vim.fn.rename(file, root .. '/renamed.lua') == 0)
 vim.cmd.UnwindRefresh()
 assert(session.raw_frames[1].location_status.stale and not session.raw_frames[1].location_status.line)
-assert(vim.fn.writefile(shifted, root .. "/renamed.lua") == 0)
-session.raw_frames[1].resolved_path = root .. "/renamed.lua"
+assert(vim.fn.writefile(shifted, root .. '/renamed.lua') == 0)
+session.raw_frames[1].resolved_path = root .. '/renamed.lua'
 local remapped = revisions.check(session, session.raw_frames[1], git_context())
-assert(remapped.stale and not remapped.line, "matching content in a newly resolved path needs explicit replacement")
+assert(remapped.stale and not remapped.line, 'matching content in a newly resolved path needs explicit replacement')
 assert(disk_frame().line == 4)
 
-print("--> A real branch switch and rebase preserve checkout provenance on verified sync")
+print('--> A real branch switch and rebase preserve checkout provenance on verified sync')
 unwind.clear()
 state.reset()
 state.set_root(root)
-git("init", "--initial-branch=main")
+git('init', '--initial-branch=main')
 write(method)
-local base = commit("Initial billing")
+local base = commit('Initial billing')
 vim.cmd.edit(file)
-vim.cmd("edit!")
-session = sessions.create({ root = root, frames = { { file = "billing.lua", line = 2 } } })
-assert(sessions.save_working(session, "Checkout trace", state.ensure_sessions_loaded(root), root))
-git("switch", "-c", "topic")
+vim.cmd('edit!')
+session = sessions.create({ root = root, frames = { { file = 'billing.lua', line = 2 } } })
+assert(sessions.save_working(session, 'Checkout trace', state.ensure_sessions_loaded(root), root))
+git('switch', '-c', 'topic')
 write(shifted)
-local topic = commit("Insert above method")
-git("switch", "main")
-git("commit", "--allow-empty", "-m", "Advance main")
-git("switch", "topic")
-git("rebase", "main")
-local rebased = git("rev-parse", "HEAD")
+local topic = commit('Insert above method')
+git('switch', 'main')
+git('commit', '--allow-empty', '-m', 'Advance main')
+git('switch', 'topic')
+git('rebase', 'main')
+local rebased = git('rev-parse', 'HEAD')
 assert(topic ~= rebased)
 unwind.activate_session(session)
 local frame = session.raw_frames[1]

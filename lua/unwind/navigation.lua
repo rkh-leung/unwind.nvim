@@ -1,15 +1,15 @@
 ---@module "unwind.navigation"
 --- Buffer navigation, cursor jumping, frame cycling, file cycling, and quickfix export.
 
-local parser = require("unwind.parser")
-local path_util = require("unwind.path")
-local decorator = require("unwind.decorator")
-local ui = require("unwind.ui")
-local git = require("unwind.git")
-local revisions = require("unwind.revisions")
+local parser = require('unwind.parser')
+local path_util = require('unwind.path')
+local decorator = require('unwind.decorator')
+local ui = require('unwind.ui')
+local git = require('unwind.git')
+local revisions = require('unwind.revisions')
 
 local function get_sidebar()
-  return require("unwind.sidebar")
+  return require('unwind.sidebar')
 end
 
 local M = {}
@@ -22,7 +22,7 @@ local M = {}
 ---@return boolean available
 ---@return string resolved_path
 function M.check_file_availability(file_path, root, path_mappings, resolution_opts)
-  if not file_path or file_path == "" or parser.is_non_navigable_path(file_path) then
+  if not file_path or file_path == '' or parser.is_non_navigable_path(file_path) then
     return false, file_path
   end
 
@@ -34,7 +34,7 @@ function M.check_file_availability(file_path, root, path_mappings, resolution_op
 
   local target_path = resolved
   if not path_util.is_absolute(target_path) then
-    target_path = root .. "/" .. target_path
+    target_path = root .. '/' .. target_path
   end
   target_path = vim.fs.normalize(target_path)
 
@@ -52,7 +52,7 @@ end
 ---@return boolean opened
 function M.jump_to_frame(session, idx)
   if not session or not session.frames or #session.frames == 0 then
-    vim.notify("Unwind: No active stacktrace.", vim.log.levels.WARN)
+    vim.notify('Unwind: No active stacktrace.', vim.log.levels.WARN)
     return false, false
   end
 
@@ -79,7 +79,7 @@ function M.jump_to_frame(session, idx)
     session.active_file_index = frame.file_index or 0
     decorator.clear()
     get_sidebar().set_active(session, idx)
-    vim.notify("Unwind: Recorded source changed. Use :UnwindLocation to review it.", vim.log.levels.WARN)
+    vim.notify('Unwind: Recorded source changed. Use :UnwindLocation to review it.', vim.log.levels.WARN)
     return true, false
   end
 
@@ -92,10 +92,10 @@ function M.jump_to_frame(session, idx)
 
   local is_avail = false
   local resolved_path = target_candidate
-  if not parser.is_non_navigable_path(frame.file) and target_candidate and target_candidate ~= "" then
+  if not parser.is_non_navigable_path(frame.file) and target_candidate and target_candidate ~= '' then
     local check_path = target_candidate
     if not path_util.is_absolute(check_path) then
-      check_path = root .. "/" .. check_path
+      check_path = root .. '/' .. check_path
     end
     check_path = vim.fs.normalize(check_path)
     if path_util.is_file(check_path) then
@@ -126,7 +126,7 @@ function M.jump_to_frame(session, idx)
 
     decorator.clear()
     get_sidebar().set_active(session, idx)
-    vim.notify("Unwind: File not found: " .. tostring(frame.file), vim.log.levels.WARN)
+    vim.notify('Unwind: File not found: ' .. tostring(frame.file), vim.log.levels.WARN)
     return true, false
   end
 
@@ -135,7 +135,7 @@ function M.jump_to_frame(session, idx)
 
   local target_path = resolved_path or frame.resolved_path or frame.file
   if not path_util.is_absolute(target_path) then
-    target_path = root .. "/" .. target_path
+    target_path = root .. '/' .. target_path
   end
   target_path = vim.fs.normalize(target_path)
 
@@ -152,7 +152,10 @@ function M.jump_to_frame(session, idx)
     else
       local ok, err = pcall(vim.cmd.edit, vim.fn.fnameescape(target_path))
       if not ok then
-        vim.notify("Unwind: Could not open file " .. tostring(frame.file) .. ": " .. tostring(err), vim.log.levels.ERROR)
+        vim.notify(
+          'Unwind: Could not open file ' .. tostring(frame.file) .. ': ' .. tostring(err),
+          vim.log.levels.ERROR
+        )
         session.active_index = idx
         decorator.clear()
         get_sidebar().set_active(session, idx)
@@ -162,15 +165,16 @@ function M.jump_to_frame(session, idx)
   end
 
   local bufnr = vim.api.nvim_get_current_buf()
-  if (frame.original_location or (status and status.source_path))
+  if
+    (frame.original_location or (status and status.source_path))
     and git.outdated(git.path(target_path), git.context())
   then
-    pcall(vim.cmd, string.format("%dchecktime", bufnr))
+    pcall(vim.cmd, string.format('%dchecktime', bufnr))
     if git.outdated(git.path(target_path), git.context()) then
       session.active_index = idx
       decorator.clear()
       get_sidebar().set_active(session, idx)
-      vim.notify("Unwind: Reload the source buffer before jumping to the recorded line.", vim.log.levels.WARN)
+      vim.notify('Unwind: Reload the source buffer before jumping to the recorded line.', vim.log.levels.WARN)
       return true, false
     end
   end
@@ -178,14 +182,17 @@ function M.jump_to_frame(session, idx)
   local target_line = math.max(1, math.min((status and status.line) or frame.line or 1, line_count))
   local target_col = math.max(0, (frame.col or 1) - 1)
 
-  local line_str = vim.api.nvim_buf_get_lines(bufnr, target_line - 1, target_line, false)[1] or ""
-  if status and status.source_path and frame.method_anchor
-    and vim.fn.sha256((line_str:gsub("\r$", ""))) ~= frame.source_anchor
+  local line_str = vim.api.nvim_buf_get_lines(bufnr, target_line - 1, target_line, false)[1] or ''
+  if
+    status
+    and status.source_path
+    and frame.method_anchor
+    and vim.fn.sha256((line_str:gsub('\r$', ''))) ~= frame.source_anchor
   then
     session.active_index = idx
     decorator.clear()
     get_sidebar().set_active(session, idx)
-    vim.notify("Unwind: Source changed before the jump. Use :UnwindLocation to review it.", vim.log.levels.WARN)
+    vim.notify('Unwind: Source changed before the jump. Use :UnwindLocation to review it.', vim.log.levels.WARN)
     return true, false
   end
   local max_col = math.max(0, #line_str - 1)
@@ -220,7 +227,7 @@ end
 ---@return boolean success
 function M.jump_to_file(session, file_idx)
   if not session or not session.files or #session.files == 0 then
-    vim.notify("Unwind: No active stacktrace files.", vim.log.levels.WARN)
+    vim.notify('Unwind: No active stacktrace files.', vim.log.levels.WARN)
     return false
   end
 
@@ -253,12 +260,12 @@ end
 ---@param session table
 function M.next_file(session)
   if not session or not session.files or #session.files == 0 then
-    vim.notify("Unwind: No active stacktrace files.", vim.log.levels.WARN)
+    vim.notify('Unwind: No active stacktrace files.', vim.log.levels.WARN)
     return
   end
   local total = #session.files
   local start = session.active_file_index or 0
-  local candidate = ((start) % total) + 1
+  local candidate = (start % total) + 1
   M.jump_to_file(session, candidate)
 end
 
@@ -266,13 +273,15 @@ end
 ---@param session table
 function M.prev_file(session)
   if not session or not session.files or #session.files == 0 then
-    vim.notify("Unwind: No active stacktrace files.", vim.log.levels.WARN)
+    vim.notify('Unwind: No active stacktrace files.', vim.log.levels.WARN)
     return
   end
   local total = #session.files
   local start = session.active_file_index or 1
   local candidate = ((start - 2) % total) + 1
-  if candidate <= 0 then candidate = candidate + total end
+  if candidate <= 0 then
+    candidate = candidate + total
+  end
   M.jump_to_file(session, candidate)
 end
 
@@ -280,12 +289,12 @@ end
 ---@param session table
 function M.next(session)
   if not session or not session.frames or #session.frames == 0 then
-    vim.notify("Unwind: No active stacktrace.", vim.log.levels.WARN)
+    vim.notify('Unwind: No active stacktrace.', vim.log.levels.WARN)
     return
   end
   local total = #session.frames
   local start = session.active_index or 0
-  local candidate = ((start) % total) + 1
+  local candidate = (start % total) + 1
   M.jump_to_frame(session, candidate)
 end
 
@@ -293,13 +302,15 @@ end
 ---@param session table
 function M.prev(session)
   if not session or not session.frames or #session.frames == 0 then
-    vim.notify("Unwind: No active stacktrace.", vim.log.levels.WARN)
+    vim.notify('Unwind: No active stacktrace.', vim.log.levels.WARN)
     return
   end
   local total = #session.frames
   local start = session.active_index or 1
   local candidate = ((start - 2) % total) + 1
-  if candidate <= 0 then candidate = candidate + total end
+  if candidate <= 0 then
+    candidate = candidate + total
+  end
   M.jump_to_frame(session, candidate)
 end
 
@@ -307,7 +318,7 @@ end
 ---@param session table
 function M.quickfix(session)
   if not session or not session.frames or #session.frames == 0 then
-    vim.notify("Unwind: No active frames to export.", vim.log.levels.WARN)
+    vim.notify('Unwind: No active frames to export.', vim.log.levels.WARN)
     return
   end
 
@@ -331,13 +342,13 @@ function M.quickfix(session)
       and ((file_entry and file_entry.available == false) or frame.navigable == false)
     local stale = revisions.needs_review(status)
 
-    local method_text = (frame.method and frame.method ~= "") and ("at " .. frame.method) or nil
-    local raw_text = (frame.raw_line and frame.raw_line ~= "") and frame.raw_line or nil
-    local item_text = method_text or raw_text or (frame.file or "")
+    local method_text = (frame.method and frame.method ~= '') and ('at ' .. frame.method) or nil
+    local raw_text = (frame.raw_line and frame.raw_line ~= '') and frame.raw_line or nil
+    local item_text = method_text or raw_text or (frame.file or '')
     if stale then
-      item_text = "[STALE] " .. item_text
+      item_text = '[STALE] ' .. item_text
     elseif is_missing then
-      item_text = "[N/A] " .. item_text
+      item_text = '[N/A] ' .. item_text
     end
 
     local qf_item = {
@@ -350,8 +361,8 @@ function M.quickfix(session)
     table.insert(qf_items, qf_item)
   end
 
-  vim.fn.setqflist({}, "r", { items = qf_items, title = session.name or "Unwind Stacktrace" })
-  vim.cmd("copen")
+  vim.fn.setqflist({}, 'r', { items = qf_items, title = session.name or 'Unwind Stacktrace' })
+  vim.cmd('copen')
 end
 
 return M

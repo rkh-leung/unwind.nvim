@@ -4,14 +4,14 @@
 
 local M = {}
 
-local ns = vim.api.nvim_create_namespace("unwind_diagnostics")
+local ns = vim.api.nvim_create_namespace('unwind_diagnostics')
 local last_buf = nil
 
 --- Set up decorator highlight groups if not yet defined
 local function setup_highlights()
-  vim.api.nvim_set_hl(0, "UnwindDecorManual", { default = true, link = "DiagnosticInfo" })
-  vim.api.nvim_set_hl(0, "UnwindDecorStack", { default = true, link = "DiagnosticInfo" })
-  vim.api.nvim_set_hl(0, "UnwindAnnotation", { default = true, link = "Comment" })
+  vim.api.nvim_set_hl(0, 'UnwindDecorManual', { default = true, link = 'DiagnosticInfo' })
+  vim.api.nvim_set_hl(0, 'UnwindDecorStack', { default = true, link = 'DiagnosticInfo' })
+  vim.api.nvim_set_hl(0, 'UnwindAnnotation', { default = true, link = 'Comment' })
 end
 
 --- Get namespace ID
@@ -47,29 +47,29 @@ end
 local function format_header(depth, method, total_frames, origin)
   local depth_str = tostring(depth)
   if total_frames and total_frames > 0 then
-    depth_str = depth_str .. "/" .. tostring(total_frames)
+    depth_str = depth_str .. '/' .. tostring(total_frames)
   end
 
   local prefix
   local hl_group
-  if origin == "manual" then
-    prefix = "  ● [DEBUG PATH] Step " .. depth_str
-    hl_group = "UnwindDecorManual"
+  if origin == 'manual' then
+    prefix = '  ● [DEBUG PATH] Step ' .. depth_str
+    hl_group = 'UnwindDecorManual'
   else
-    prefix = "  ● [STACK FRAME] Frame " .. depth_str
-    hl_group = "UnwindDecorStack"
+    prefix = '  ● [STACK FRAME] Frame ' .. depth_str
+    hl_group = 'UnwindDecorStack'
   end
 
-  if not method or method == "" or method == "anonymous" then
+  if not method or method == '' or method == 'anonymous' then
     return prefix, hl_group
   end
 
   local method_str = method
-  if not method:find("%(") and not method:find("^<.*>$") then
-    method_str = method .. "()"
+  if not method:find('%(') and not method:find('^<.*>$') then
+    method_str = method .. '()'
   end
 
-  return prefix .. ": " .. method_str, hl_group
+  return prefix .. ': ' .. method_str, hl_group
 end
 
 --- Render call-stack telemetry above the given line in bufnr
@@ -110,13 +110,13 @@ function M.render(bufnr, line, depth, method, file, total_frames, opts)
       { header_text, header_hl },
     },
     {
-      { "    ↳ " .. tostring(file) .. ":" .. tostring(line), "DiagnosticVirtualTextInfo" },
+      { '    ↳ ' .. tostring(file) .. ':' .. tostring(line), 'DiagnosticVirtualTextInfo' },
     },
   }
 
-  if note and note ~= "" then
+  if note and note ~= '' then
     table.insert(virt_lines, {
-      { "    💬 " .. tostring(note), "UnwindAnnotation" },
+      { '    💬 ' .. tostring(note), 'UnwindAnnotation' },
     })
   end
 

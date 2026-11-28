@@ -11,7 +11,7 @@ M.adapters = {
       function_definition = true,
     },
     get_name = function(node, bufnr)
-      local names = node:field("name")
+      local names = node:field('name')
       if names and names[1] then
         return vim.treesitter.get_node_text(names[1], bufnr)
       end
@@ -23,7 +23,7 @@ M.adapters = {
       function_definition = true,
     },
     get_name = function(node, bufnr)
-      local names = node:field("name")
+      local names = node:field('name')
       if names and names[1] then
         return vim.treesitter.get_node_text(names[1], bufnr)
       end
@@ -38,14 +38,14 @@ M.adapters = {
       arrow_function = true,
     },
     get_name = function(node, bufnr)
-      local names = node:field("name")
+      local names = node:field('name')
       if names and names[1] then
         return vim.treesitter.get_node_text(names[1], bufnr)
       end
       -- For arrow functions assigned to variables: const foo = () => ...
       local parent = node:parent()
-      if parent and parent:type() == "variable_declarator" then
-        local pnames = parent:field("name")
+      if parent and parent:type() == 'variable_declarator' then
+        local pnames = parent:field('name')
         if pnames and pnames[1] then
           return vim.treesitter.get_node_text(pnames[1], bufnr)
         end
@@ -61,13 +61,13 @@ M.adapters = {
       arrow_function = true,
     },
     get_name = function(node, bufnr)
-      local names = node:field("name")
+      local names = node:field('name')
       if names and names[1] then
         return vim.treesitter.get_node_text(names[1], bufnr)
       end
       local parent = node:parent()
-      if parent and parent:type() == "variable_declarator" then
-        local pnames = parent:field("name")
+      if parent and parent:type() == 'variable_declarator' then
+        local pnames = parent:field('name')
         if pnames and pnames[1] then
           return vim.treesitter.get_node_text(pnames[1], bufnr)
         end
@@ -81,7 +81,7 @@ M.adapters = {
       closure_expression = true,
     },
     get_name = function(node, bufnr)
-      local names = node:field("name")
+      local names = node:field('name')
       if names and names[1] then
         return vim.treesitter.get_node_text(names[1], bufnr)
       end
@@ -95,7 +95,7 @@ M.adapters = {
       func_literal = true,
     },
     get_name = function(node, bufnr)
-      local names = node:field("name")
+      local names = node:field('name')
       if names and names[1] then
         return vim.treesitter.get_node_text(names[1], bufnr)
       end
@@ -107,9 +107,9 @@ M.adapters = {
       function_definition = true,
     },
     get_name = function(node, bufnr)
-      local declarator = node:field("declarator")[1]
+      local declarator = node:field('declarator')[1]
       if declarator then
-        local name_node = declarator:field("declarator")[1] or declarator
+        local name_node = declarator:field('declarator')[1] or declarator
         return vim.treesitter.get_node_text(name_node, bufnr)
       end
       return nil
@@ -120,9 +120,9 @@ M.adapters = {
       function_definition = true,
     },
     get_name = function(node, bufnr)
-      local declarator = node:field("declarator")[1]
+      local declarator = node:field('declarator')[1]
       if declarator then
-        local name_node = declarator:field("declarator")[1] or declarator
+        local name_node = declarator:field('declarator')[1] or declarator
         return vim.treesitter.get_node_text(name_node, bufnr)
       end
       return nil
@@ -134,7 +134,7 @@ M.adapters = {
       singleton_method = true,
     },
     get_name = function(node, bufnr)
-      local names = node:field("name")
+      local names = node:field('name')
       if names and names[1] then
         return vim.treesitter.get_node_text(names[1], bufnr)
       end
@@ -145,13 +145,13 @@ M.adapters = {
 
 --- Generic function node check for languages without explicit adapter
 M.generic_function_types = {
-  ["function_definition"] = true,
-  ["function_declaration"] = true,
-  ["method_definition"] = true,
-  ["method_declaration"] = true,
-  ["function_item"] = true,
-  ["function"] = true,
-  ["method"] = true,
+  ['function_definition'] = true,
+  ['function_declaration'] = true,
+  ['method_definition'] = true,
+  ['method_declaration'] = true,
+  ['function_item'] = true,
+  ['function'] = true,
+  ['method'] = true,
 }
 
 --- Check if AST node is a function or method definition
@@ -159,7 +159,9 @@ M.generic_function_types = {
 ---@param node any
 ---@return boolean
 function M.is_function_node(lang, node)
-  if not node then return false end
+  if not node then
+    return false
+  end
   local node_type = node:type()
   local adapter = M.adapters[lang]
   if adapter and adapter.function_nodes then
@@ -174,19 +176,23 @@ end
 ---@param bufnr integer
 ---@return string?
 function M.get_function_name(lang, node, bufnr)
-  if not node then return nil end
+  if not node then
+    return nil
+  end
   local adapter = M.adapters[lang]
   if adapter and adapter.get_name then
     local ok, name = pcall(adapter.get_name, node, bufnr)
-    if ok and name and name ~= "" then
+    if ok and name and name ~= '' then
       return name
     end
   end
 
-  local ok_field, names = pcall(function() return node:field("name") end)
+  local ok_field, names = pcall(function()
+    return node:field('name')
+  end)
   if ok_field and names and names[1] then
     local ok_text, text = pcall(vim.treesitter.get_node_text, names[1], bufnr)
-    if ok_text and text and text ~= "" then
+    if ok_text and text and text ~= '' then
       return text
     end
   end
@@ -207,11 +213,11 @@ function M.from_cursor(opts)
   local root = opts.root or vim.fs.normalize(vim.fn.getcwd())
   local resolve_fn = (opts.resolve_function ~= false)
   -- New option: resolution mode (smart, scope, function, exact)
-  local mode = opts.mode or "smart"
+  local mode = opts.mode or 'smart'
 
   local bufname = vim.api.nvim_buf_get_name(bufnr)
   local rel_path = bufname
-  if vim.startswith(bufname, root .. "/") then
+  if vim.startswith(bufname, root .. '/') then
     rel_path = bufname:sub(#root + 2)
   end
 
@@ -223,13 +229,13 @@ function M.from_cursor(opts)
     col = col,
     column = col,
     method = nil,
-    origin = "manual",
-    raw_line = string.format("%s:%d:%d", rel_path, row, col),
-    anchor_kind = "exact",
+    origin = 'manual',
+    raw_line = string.format('%s:%d:%d', rel_path, row, col),
+    anchor_kind = 'exact',
     label = nil,
   }
 
-  if mode == "exact" then
+  if mode == 'exact' then
     -- Return exact cursor location without further resolution
     return frame
   end
@@ -244,7 +250,9 @@ function M.from_cursor(opts)
   end
 
   -- Ensure fresh tree
-  pcall(function() parser:parse() end)
+  pcall(function()
+    parser:parse()
+  end)
 
   local ts_row = math.max(0, row - 1)
   local ts_col = math.max(0, col - 1)
@@ -274,24 +282,27 @@ function M.from_cursor(opts)
     frame.column = start_col + 1
     frame.anchor_kind = kind
     frame.label = label
-    if kind ~= "exact" then
+    if kind ~= 'exact' then
       local method_name = M.get_function_name(lang, target_node, bufnr)
       frame.method = method_name
     end
-    frame.raw_line = string.format("%s:%d:%d%s", rel_path, frame.line, frame.col,
-      label and (" at " .. label) or "")
+    frame.raw_line = string.format('%s:%d:%d%s', rel_path, frame.line, frame.col, label and (' at ' .. label) or '')
   end
 
   -- Ruby specific scope detection
-  if lang == "ruby" then
+  if lang == 'ruby' then
     -- If node is a call with a block, use it as scope
     local function is_call_with_block(n)
-      if not n then return false end
-      if n:type() ~= "call" then return false end
+      if not n then
+        return false
+      end
+      if n:type() ~= 'call' then
+        return false
+      end
       -- Look for do_block or block child
       for child in n:iter_children() do
         local t = child:type()
-        if t == "do_block" or t == "block" then
+        if t == 'do_block' or t == 'block' then
           return true, child
         end
       end
@@ -300,22 +311,24 @@ function M.from_cursor(opts)
     local is_call, block_node = is_call_with_block(node)
     if is_call then
       -- Use the call node as anchor if mode permits
-      if mode == "smart" or mode == "scope" then
+      if mode == 'smart' or mode == 'scope' then
         local call_text = vim.treesitter.get_node_text(node, bufnr)
-        set_frame_from_node(node, "scope", call_text)
+        set_frame_from_node(node, 'scope', call_text)
         return frame
       end
     end
     -- If cursor is inside a block, climb to the call node
-    if mode ~= "exact" then
+    if mode ~= 'exact' then
       local cur = node
       while cur do
         local parent = cur:parent()
-        if not parent then break end
+        if not parent then
+          break
+        end
         local is_parent_call, _ = is_call_with_block(parent)
         if is_parent_call then
           local call_text = vim.treesitter.get_node_text(parent, bufnr)
-          set_frame_from_node(parent, "scope", call_text)
+          set_frame_from_node(parent, 'scope', call_text)
           return frame
         end
         cur = parent
@@ -327,7 +340,7 @@ function M.from_cursor(opts)
   local current = node
   while current do
     if M.is_function_node(lang, current) then
-      set_frame_from_node(current, "function", nil)
+      set_frame_from_node(current, 'function', nil)
       return frame
     end
     current = current:parent()
@@ -335,6 +348,5 @@ function M.from_cursor(opts)
 
   return frame
 end
-  
 
 return M

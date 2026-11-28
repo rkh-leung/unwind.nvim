@@ -10,10 +10,10 @@ local created_dirs = {}
 ---@param prefix? string
 ---@return string path
 function M.create_temp_dir(prefix)
-  prefix = prefix or "unwind_test_"
+  prefix = prefix or 'unwind_test_'
   local base = vim.fs.normalize(vim.fn.tempname())
-  local dir = base .. "_" .. prefix .. tostring(uv.hrtime())
-  vim.fn.mkdir(dir, "p")
+  local dir = base .. '_' .. prefix .. tostring(uv.hrtime())
+  vim.fn.mkdir(dir, 'p')
   table.insert(created_dirs, dir)
   return dir
 end
@@ -22,16 +22,16 @@ end
 --- Returns the root of the isolated state directory
 ---@return { state_dir: string, cleanup: fun() }
 function M.setup_isolated_env()
-  local temp_state = M.create_temp_dir("xdg_state_")
+  local temp_state = M.create_temp_dir('xdg_state_')
   local prev_state = vim.env.XDG_STATE_HOME
   local prev_data = vim.env.XDG_DATA_HOME
   local prev_config = vim.env.XDG_CONFIG_HOME
 
   vim.env.XDG_STATE_HOME = temp_state
-  vim.env.XDG_DATA_HOME = temp_state .. "/data"
-  vim.env.XDG_CONFIG_HOME = temp_state .. "/config"
-  vim.fn.mkdir(temp_state .. "/data", "p")
-  vim.fn.mkdir(temp_state .. "/config", "p")
+  vim.env.XDG_DATA_HOME = temp_state .. '/data'
+  vim.env.XDG_CONFIG_HOME = temp_state .. '/config'
+  vim.fn.mkdir(temp_state .. '/data', 'p')
+  vim.fn.mkdir(temp_state .. '/config', 'p')
 
   local function cleanup()
     if prev_state then
@@ -62,7 +62,9 @@ end
 --- Uses strict ownership tracking: only permits deletion of registered directories
 ---@param path string
 function M.cleanup_dir(path)
-  if not path or path == "" then return end
+  if not path or path == '' then
+    return
+  end
   local norm = vim.fs.normalize(path)
 
   local found_idx = nil
@@ -74,12 +76,12 @@ function M.cleanup_dir(path)
   end
 
   if not found_idx then
-    error("Safety violation: refusing to delete unowned directory: " .. norm)
+    error('Safety violation: refusing to delete unowned directory: ' .. norm)
   end
 
   table.remove(created_dirs, found_idx)
   if vim.fn.delete then
-    vim.fn.delete(norm, "rf")
+    vim.fn.delete(norm, 'rf')
   end
 end
 
@@ -88,26 +90,26 @@ end
 ---@return table store In-memory register storage
 function M.setup_test_clipboard()
   local store = {
-    ["+"] = { {}, "c" },
-    ["*"] = { {}, "c" },
+    ['+'] = { {}, 'c' },
+    ['*'] = { {}, 'c' },
   }
 
   vim.g.clipboard = {
-    name = "test_clipboard",
+    name = 'test_clipboard',
     copy = {
-      ["+"] = function(lines, regtype)
-        store["+"] = { lines, regtype }
+      ['+'] = function(lines, regtype)
+        store['+'] = { lines, regtype }
       end,
-      ["*"] = function(lines, regtype)
-        store["*"] = { lines, regtype }
+      ['*'] = function(lines, regtype)
+        store['*'] = { lines, regtype }
       end,
     },
     paste = {
-      ["+"] = function()
-        return store["+"]
+      ['+'] = function()
+        return store['+']
       end,
-      ["*"] = function()
-        return store["*"]
+      ['*'] = function()
+        return store['*']
       end,
     },
     cache_enabled = 0,

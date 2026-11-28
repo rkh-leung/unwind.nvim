@@ -1,11 +1,11 @@
 -- lua/unwind/resolvers/ruby/init.lua
 -- Ruby resolver entry point: gems, bundler git gems, and stdlib
 
-local environment = require("unwind.resolvers.ruby.environment")
-local ruby_path = require("unwind.resolvers.ruby.path")
-local gems = require("unwind.resolvers.ruby.gems")
-local git_gems = require("unwind.resolvers.ruby.git_gems")
-local stdlib = require("unwind.resolvers.ruby.stdlib")
+local environment = require('unwind.resolvers.ruby.environment')
+local ruby_path = require('unwind.resolvers.ruby.path')
+local gems = require('unwind.resolvers.ruby.gems')
+local git_gems = require('unwind.resolvers.ruby.git_gems')
+local stdlib = require('unwind.resolvers.ruby.stdlib')
 
 local M = {}
 
@@ -58,7 +58,7 @@ end
 ---@param opts? { root?: string, force_reload?: boolean }
 ---@return table? result { path: string, kind: string, manager: string, resolution: table }
 function M.resolve(frame_path, opts)
-  if not frame_path or frame_path == "" then
+  if not frame_path or frame_path == '' then
     return nil
   end
 
@@ -101,8 +101,8 @@ function M.resolve(frame_path, opts)
     if res then
       return store({
         path = res.path,
-        kind = "gem",
-        source_kind = "ruby_gem",
+        kind = 'gem',
+        source_kind = 'ruby_gem',
         manager = env.manager,
         ruby_version = env.ruby_version,
         gem = res.gem,
@@ -123,8 +123,8 @@ function M.resolve(frame_path, opts)
     if res then
       return store({
         path = res.path,
-        kind = "bundler_git_gem",
-        source_kind = "ruby_bundler_git",
+        kind = 'bundler_git_gem',
+        source_kind = 'ruby_bundler_git',
         manager = env.manager,
         ruby_version = env.ruby_version,
         gem = res.gem,
@@ -145,8 +145,8 @@ function M.resolve(frame_path, opts)
     if res then
       return store({
         path = res.path,
-        kind = "stdlib",
-        source_kind = "ruby_stdlib",
+        kind = 'stdlib',
+        source_kind = 'ruby_stdlib',
         manager = env.manager,
         ruby_version = env.ruby_version,
         stdlib_module = res.module,

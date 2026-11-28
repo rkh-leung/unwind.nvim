@@ -8,7 +8,7 @@ local M = {}
 ---@return boolean
 local function is_file(path)
   local stat = (vim.uv or vim.loop).fs_stat(path)
-  return stat ~= nil and stat.type == "file"
+  return stat ~= nil and stat.type == 'file'
 end
 
 --- Resolve Ruby standard library file against environment libdirs:
@@ -21,17 +21,17 @@ function M.resolve(parsed_stdlib, env)
     return nil
   end
 
-  local candidates = { "rubylibdir", "archdir", "sitelibdir", "vendorlibdir" }
+  local candidates = { 'rubylibdir', 'archdir', 'sitelibdir', 'vendorlibdir' }
   local search_dirs = {}
   for _, key in ipairs(candidates) do
     local val = env[key]
-    if val and val ~= "" and type(val) == "string" then
+    if val and val ~= '' and type(val) == 'string' then
       table.insert(search_dirs, val)
     end
   end
 
   for _, dir in ipairs(search_dirs) do
-    local candidate = vim.fs.normalize(dir .. "/" .. parsed_stdlib.stdlib_path)
+    local candidate = vim.fs.normalize(dir .. '/' .. parsed_stdlib.stdlib_path)
     if is_file(candidate) then
       return {
         path = candidate,

@@ -3,9 +3,9 @@
 --- Groups parsed frames by unique file path, maintaining original occurrence order.
 --- Delegated to unwind.collector.data, unwind.collector.ui, and unwind.collector.persistence.
 
-local data = require("unwind.collector.data")
-local ui = require("unwind.collector.ui")
-local persistence = require("unwind.collector.persistence")
+local data = require('unwind.collector.data')
+local ui = require('unwind.collector.ui')
+local persistence = require('unwind.collector.persistence')
 
 local M = {}
 
