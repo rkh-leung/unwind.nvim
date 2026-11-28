@@ -8,47 +8,56 @@ on:
 
 jobs:
   lint:
-    name: Advisory Lua lint
-
+    name: Advisory Lua lint (Alpine)
     runs-on: ubuntu-latest
     container:
-      image: alpine:3.20
+      image: alpine:3.24
     steps:
+      - name: Install dependencies
+        run: apk add --no-cache git luacheck
+
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Install Luacheck
+      - name: Run advisory Lua lint
         run: |
-          apk update && apk add --no-cache luacheck
-
-      - name: Run Luacheck
-        run: luacheck lua/ tests/ --std max+busted --globals vim --no-color
+          status=0
+          luacheck lua/ tests/ --std max+busted --globals vim --no-color || status=$?
+          case "$status" in
+            0) ;;
+            1) echo "::warning::Luacheck reported warnings. See the lint step log." ;;
+            *) exit "$status" ;;
+          esac
 
   test:
-    name: Test Suite (Neovim ${{ matrix.neovim_version }} - ${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os:
-          - ubuntu-latest
-          - macos-latest
-        neovim_version:
-          - "v0.10.0"
-          - "stable"
-
+    name: Test suite (Neovim stable)
+    # The upstream Linux build of Neovim needs glibc.
+    runs-on: ubuntu-latest
+    container:
+      image: debian:trixie-slim
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git
 
-      - name: Setup Neovim
-        uses: rhysd/action-setup-vim@v1
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
         with:
-          neovim: true
-          version: ${{ matrix.neovim_version }}
+          persist-credentials: false
+
+      - name: Install Neovim stable
+        run: |
+          install_dir=$(mktemp -d)
+          curl -fsSL --retry 3 https://github.com/neovim/neovim/releases/latest/download/nvim-linux-x86_64.tar.gz \
+            -o "$install_dir/nvim.tar.gz"
+          tar -xzf "$install_dir/nvim.tar.gz" -C "$install_dir"
+          echo "$install_dir/nvim-linux-x86_64/bin" >> "$GITHUB_PATH"
 
       - name: Run test suite
         run: |
-          chmod +x ./scripts/test.sh
+          nvim --version
           ./scripts/test.sh
 

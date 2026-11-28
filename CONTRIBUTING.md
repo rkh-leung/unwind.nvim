@@ -12,10 +12,12 @@ The [contributor guide](doc/breakdown.md) walks through running a clean checkout
    cd unwind.nvim
    ```
 
-2. Run the test suite:
+2. Run the test suite from the checkout with Git and Neovim on your `PATH`:
    ```bash
    ./scripts/test.sh
    ```
+
+   CI uses the latest upstream stable release of Neovim. Run the same script with stable Neovim on your `PATH` for local macOS checks.
 
 3. Run benchmarks:
    ```bash
