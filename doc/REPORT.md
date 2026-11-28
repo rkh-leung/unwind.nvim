@@ -6,6 +6,8 @@
 
 Debugging sessions are managed via a persistent session manager (`<leader>w`), inspected with an editable Yazi-style persistent right vertical split sidebar (`sidebar.lua`), and projected as inline virtual line (`virt_lines`) telemetry at fault locations.
 
+Two saved sessions can be selected for a read-only comparison. The report shows where their ordered paths diverge and uses recorded checkout metadata and source fingerprints to explain differences.
+
 The plugin requires zero external binary dependencies for core Unwind (no external Rust, Go, or Python binaries, and no RPC servers). All parsing, session persistence, Tree-sitter AST resolution, and telemetry injection run in-process via LuaJIT with minimal overhead. Optional language source enrichment (e.g. Ruby gems and stdlib resolution) optionally queries the project's local language runtime once to discover exact installed library paths.
 
 ---
@@ -38,6 +40,11 @@ unwind.nvim/
 │   ├── session_actions.lua # Frame mutations, filter reapplication, refresh
 │   ├── sessions.lua     # Session domain model and mutation rollback
 │   ├── persistence.lua  # Atomic JSON disk persistence layer with structural validation
+│   ├── revisions.lua   # Checkout telemetry and local source review
+│   ├── method_anchor.lua # Same-file shift verification from Tree-sitter fingerprints
+│   ├── git.lua         # Current checkout SHA and branch lookup
+│   ├── compare.lua     # Saved snapshot comparison and report buffer
+│   ├── alignment.lua   # Bidirectional ordered frame alignment
 │   ├── events.lua       # Monotonic event bus for session state changes
 │   ├── location.lua     # Tree-sitter function resolver and cursor extraction
 │   ├── sidebar.lua      # Persistent right-hand call-trace sidebar
@@ -75,6 +82,8 @@ unwind.nvim/
     ├── ruby/git_gems_spec.lua
     ├── ruby/stdlib_spec.lua
     ├── session_spec.lua
+    ├── trace_alignment_spec.lua
+    ├── trace_compare_spec.lua
     ├── sidebar_spec.lua
     └── state_spec.lua
 ```
@@ -125,6 +134,7 @@ unwind.nvim/
   - `:UnwindClipboard`: Ingests trace from the `+` register.
   - `:UnwindSelection`: Ingests visually selected text (`range = true`).
   - `:UnwindMenu`: Opens the persistent session manager (`<leader>w`).
+  - `:UnwindCompare`: Selects two saved sessions from the current project and opens their comparison.
   - `:UnwindSidebar`: Toggles the persistent right-hand call-trace sidebar.
   - `:UnwindNext`: Cycles forward to the next stack frame (`]u`).
   - `:UnwindPrev`: Cycles backward to the previous stack frame (`[u`).
@@ -132,7 +142,9 @@ unwind.nvim/
   - `:UnwindPrevFile`: Cycles backward directly to the previous unique file (`[f`).
   - `:UnwindToggleFilter`: Toggles vendor / out-of-workspace library filtering while preserving active context.
   - `:UnwindQuickfix`: Exports active stacktrace frames to Neovim's quickfix list.
-  - `:UnwindExport`: Exports active debugging session to a Markdown scratch buffer without arbitrary limits, respecting active filter state and accurately reporting exact document byte size and extraction statistics.
+  - `:UnwindExport`: Exports all committed frames by default. Compact mode uses the visible frames and extracts declarations.
+  - `:UnwindLocation` and `:UnwindReplace`: Review checkout and source telemetry or replace a frame at the source cursor.
+  - `:UnwindRuntimeRevision`: Set or clear the runtime commit associated with a trace.
   - `:UnwindClear`: Clears all extmarks, hides sidebar, and deactivates active session non-destructively.
   - `:UnwindRubyInfo`: Displays diagnostic information about the detected Ruby environment, managers, and gem roots.
   - `:UnwindAnnotate`: Prompts user to annotate the active debugging frame with a note.
@@ -158,7 +170,7 @@ Key invariants & responsibilities:
 
 ### 2.3 Persistent Sessions Store (`lua/unwind/sessions.lua`)
 - **Storage Scope**: Sessions are persisted per project root in `stdpath("state")/unwind/<sha256(root)>.json`.
-- **Stable Debugging Facts Only**: Only serializes `name`, `filter_enabled`, and `raw_frames` (`file`, `line`, `col`, `method`, `raw_line`, and optional single-line `note`). Transient state (buffer IDs, window IDs, extmarks, availability, active indices) is never persisted.
+- **Stable Debugging Facts Only**: Persists session identity, timestamps, filter state, optional session note, runtime SHA, and per-repository checkout baselines. Frames retain their recorded coordinates, method, origin, and optional annotation, checkout override, line and method fingerprints, and the first recorded location. Verified shifts appear as live previews and sync persists them together with any staged trace edits. Runtime buffer and window IDs, extmarks, availability, and active indices are rebuilt in memory.
 - **Transactional Persistence**: `save_working()`, `rename()`, `delete()`, and frame deletion perform in-memory rollback if disk write fails.
 - **Atomic File Writes**: Serializes payload to `<filepath>.tmp.<hrtime>`, verifies return values of both `write()` and `flush()`, and renames atomically over the target state file.
 
@@ -179,7 +191,7 @@ Processes text line-by-line across Raygun/.NET, Java, Rust, Node.js/V8, Python, 
 - Injects non-invasive `virt_lines` telemetry above fault lines using `unwind_diagnostics` namespace.
 - Contextual headers: renders `● [DEBUG PATH] Step X/Y: method()` for manual frames (`UnwindDecorManual`) and `● [STACK FRAME] Frame X/Y: method()` for imported traces (`UnwindDecorStack`).
 - Frame annotations: when a frame has a note, renders an additional virtual line `💬 <note>` with `UnwindAnnotation` highlight group.
-- Session manager modal (`ui.open_session_manager`) handles saving, selecting, renaming, and deleting saved sessions.
+- Session manager modal (`ui.open_session_manager`) handles saving, selecting, renaming, and deleting saved sessions. It also opens the multiline session note editor and the saved trace comparison picker.
 - Input scratchpad (`ui.open_input`) enables direct pasting of trace text with `<C-s>` / `:w` submission.
 
 ### 2.7 Multi-Tiered Path Resolvers (`lua/unwind/resolvers/`)
@@ -197,6 +209,12 @@ Processes text line-by-line across Raygun/.NET, Java, Rust, Node.js/V8, Python, 
 
 ---
 
+### 2.8 Saved Trace Comparison (`lua/unwind/compare.lua`)
+
+The session manager and `:UnwindCompare` use `vim.ui.select` to choose a baseline and a comparison from a single project's persisted sessions. Comparison reads a snapshot of each full committed sequence. Runtime frame UIDs and the sidebar filter play no role in matching.
+
+Matching uses the repository path, recorded coordinates, origin, and known method or column hints. The ordered alignment retains repeat occurrences. Additions and removals, source discrepancies, and checkout changes appear in a read-only split. The report shows the first difference with surrounding rows and a separate first imported sequence difference. That summary skips manual steps. The active session, staged edits, and saved sessions remain intact.
+
 ## 3. Configuration & Keybindings
 
 All default leader keymaps follow single-key bindings:
@@ -204,6 +222,7 @@ All default leader keymaps follow single-key bindings:
 | Action | Command | Default Keymap | Description |
 |---|---|---|---|
 | Session Manager | `:UnwindMenu` | `<leader>w` | Open persistent session manager |
+| Compare Saved Traces | `:UnwindCompare` | - | Open a read-only comparison of two saved paths |
 | Ingest Clipboard | `:UnwindClipboard` | `<leader>c` | Ingest stacktrace from clipboard (`+`) |
 | Next Frame | `:UnwindNext` | `]u` | Jump to next stack frame |
 | Previous Frame | `:UnwindPrev` | `[u` | Jump to previous stack frame |

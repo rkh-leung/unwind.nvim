@@ -3,6 +3,8 @@
 
 local events = require("unwind.events")
 local persistence = require("unwind.persistence")
+local git = require("unwind.git")
+local revisions = require("unwind.revisions")
 
 local M = {}
 
@@ -81,7 +83,18 @@ local function normalize_frame(frame)
     source_kind = source_kind,
     resolution = resolution,
     note = note,
+    checkout = frame.checkout,
+    checkout_pending = frame.checkout_pending,
+    source_anchor = frame.source_anchor,
+    method_anchor = frame.method_anchor,
+    original_location = frame.original_location,
   }
+end
+
+local function capture(session, frame, ctx)
+  if not frame.checkout and not frame.checkout_pending then
+    frame.checkout, frame.checkout_pending, frame.source_anchor, frame.method_anchor = revisions.capture(session, frame, ctx)
+  end
 end
 
 --- Shallow-copy all fields of frame, assign fresh uid, and clear derived fields
@@ -114,7 +127,7 @@ end
 
 --- Create a new session
 --- Defaults to an unnamed transient session with empty frames
----@param opts? { id?: string, name?: string, transient?: boolean, root?: string, frames?: table[], filter_enabled?: boolean }
+---@param opts? { id?: string, name?: string, transient?: boolean, root?: string, frames?: table[], filter_enabled?: boolean, runtime_sha?: string }
 ---@return table session
 function M.create(opts)
   opts = opts or {}
@@ -128,7 +141,11 @@ function M.create(opts)
   local raw_frames = {}
   if opts.frames then
     for _, f in ipairs(opts.frames) do
-      table.insert(raw_frames, normalize_frame(f))
+      local frame = normalize_frame(f)
+      -- The incoming frame does not carry its previous session's repository baselines.
+      frame.checkout, frame.checkout_pending, frame.original_location, frame.source_anchor = nil, nil, nil, nil
+      frame.method_anchor = nil
+      table.insert(raw_frames, frame)
     end
   end
 
@@ -138,6 +155,7 @@ function M.create(opts)
     transient = transient,
     saved = not transient and name ~= nil,
     root = vim.fs.normalize(root),
+    runtime_sha = git.sha(opts.runtime_sha),
     created_at = os.time(),
     updated_at = os.time(),
     raw_frames = raw_frames,
@@ -148,6 +166,11 @@ function M.create(opts)
     filter_enabled = opts.filter_enabled or false,
   }
 
+  local ctx = git.context()
+  revisions.capture_primary(session, ctx)
+  for _, frame in ipairs(raw_frames) do
+    capture(session, frame, ctx)
+  end
   events.emit("session_created", session)
   return session
 end
@@ -174,26 +197,98 @@ end
 ---@return boolean ok
 ---@return any err
 local function mutate(session, apply, session_list)
+  local slot, cached
+  if session.name and session.saved and session_list then
+    for index, candidate in ipairs(session_list) do
+      if candidate == session then
+        slot = index
+        break
+      end
+      if candidate.name == session.name and candidate.id == session.id then slot = index end
+    end
+    if not slot then return false, "Saved session is no longer available." end
+    cached = session_list[slot]
+  end
   local old_updated_at = session.updated_at
   local old_active_index = session.active_index
+  local old_revisions = session.checkout_revisions
 
   local undo = apply(session)
   session.updated_at = os.time()
 
-  if session.name and session.saved and session_list then
+  if slot then
+    session_list[slot] = session
     local ok = persistence.save(session.root, session_list)
     if not ok then
+      session_list[slot] = cached
       if undo then
         undo()
       end
       session.updated_at = old_updated_at
       session.active_index = old_active_index
+      session.checkout_revisions = old_revisions
       return false, "Failed to persist mutation to disk"
     end
   end
 
   events.emit("session_changed", session)
   return true, nil
+end
+
+--- Capture pending locations only after their previously missing source resolves.
+function M.capture_resolved(session, session_list, ctx)
+  local pending = {}
+  for _, frame in ipairs(session.raw_frames or {}) do
+    if frame.checkout_pending and frame.navigable then
+      table.insert(pending, frame)
+    end
+  end
+  if #pending == 0 then return true end
+  ctx = ctx or git.context()
+  return mutate(session, function(s)
+    for _, frame in ipairs(pending) do
+      frame.checkout, frame.checkout_pending, frame.source_anchor, frame.method_anchor = revisions.capture(s, frame, ctx)
+    end
+    return function()
+      for _, frame in ipairs(pending) do
+        frame.checkout, frame.checkout_pending, frame.source_anchor = nil, true, nil
+        frame.method_anchor = nil
+      end
+    end
+  end, session_list)
+end
+
+function M.set_runtime_revision(session, sha, session_list)
+  local previous = session.runtime_sha
+  return mutate(session, function(s)
+    s.runtime_sha = sha
+    return function() s.runtime_sha = previous end
+  end, session_list)
+end
+
+--- Update the session note, preserving paragraph breaks and treating blank text as a clear.
+---@param session table
+---@param text string
+---@param session_list? table[]
+---@return boolean ok
+---@return string? err
+function M.set_note(session, text, session_list)
+  local note = text:gsub("\r\n", "\n"):gsub("\r", "\n")
+  if vim.trim(note) == "" then
+    note = nil
+  end
+  if note == session.note then
+    return true
+  end
+
+  if session.saved and not session_list then
+    return false, "Saved session is no longer available."
+  end
+  local previous = session.note
+  return mutate(session, function(s)
+    s.note = note
+    return function() s.note = previous end
+  end, session_list)
 end
 
 --- Get the session size in bytes and whether it is an exact persisted size.
@@ -268,6 +363,7 @@ function M.add_frame(session, frame, index, session_list)
   if not session then return false end
   local normalized = normalize_frame(frame)
   return mutate(session, function(s)
+    capture(s, normalized, git.context())
     local insert_at = (index and index >= 1 and index <= #s.raw_frames + 1) and index or (#s.raw_frames + 1)
     table.insert(s.raw_frames, insert_at, normalized)
     if not s.active_index or s.active_index <= 0 then
@@ -291,8 +387,10 @@ function M.add_frames(session, frames, session_list)
     table.insert(normalized_list, normalize_frame(f))
   end
   return mutate(session, function(s)
+    local ctx = git.context()
     local start_len = #s.raw_frames
     for _, f in ipairs(normalized_list) do
+      capture(s, f, ctx)
       table.insert(s.raw_frames, f)
     end
     if (#s.raw_frames > 0) and (not s.active_index or s.active_index <= 0) then
@@ -340,6 +438,7 @@ function M.update_frame(session, index, new_frame, session_list)
   end
   local normalized = normalize_frame(new_frame)
   return mutate(session, function(s)
+    capture(s, normalized, git.context())
     local previous = s.raw_frames[index]
     -- Update existing table in-place if previous is a table, preserving table reference identity
     if type(previous) == "table" and type(normalized) == "table" then
@@ -365,6 +464,15 @@ function M.update_frame(session, index, new_frame, session_list)
         s.raw_frames[index] = previous
       end
     end
+  end, session_list)
+end
+
+function M.set_frame_note(session, index, note, session_list)
+  local frame = session.raw_frames[index]
+  local previous = frame.note
+  return mutate(session, function()
+    frame.note = note
+    return function() frame.note = previous end
   end, session_list)
 end
 
@@ -409,11 +517,19 @@ function M.replace_frames(session, new_raw_frames, session_list)
   end
 
   local normalized_list = {}
+  local new_locations = {}
   for _, f in ipairs(new_raw_frames) do
-    table.insert(normalized_list, normalize_frame(f))
+    local frame = normalize_frame(f)
+    frame.location_status = f.location_status
+    table.insert(normalized_list, frame)
+    if not f.uid then table.insert(new_locations, frame) end
   end
 
   return mutate(session, function(s)
+    if #new_locations > 0 then
+      local ctx = git.context()
+      for _, frame in ipairs(new_locations) do capture(s, frame, ctx) end
+    end
     local old_raw_frames = s.raw_frames
     local old_active = s.active_index
     s.raw_frames = normalized_list
@@ -453,6 +569,7 @@ function M.save_working(session, name, sessions, root)
   local old_saved = session.saved
   local old_transient = session.transient
   local old_root = session.root
+  local old_updated_at = session.updated_at
 
   session.name = trimmed
   session.saved = true
@@ -474,6 +591,7 @@ function M.save_working(session, name, sessions, root)
     session.saved = old_saved
     session.transient = old_transient
     session.root = old_root
+    session.updated_at = old_updated_at
     return false, "Failed to write session to disk."
   end
 

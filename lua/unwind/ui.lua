@@ -10,6 +10,7 @@ local sidebar_help_win = nil
 
 local input_win = nil
 local input_buf = nil
+local input_kind = nil
 local input_source_win = nil
 local input_session_id = 0
 
@@ -149,6 +150,7 @@ function M.close_input()
 
   input_win = nil
   input_buf = nil
+  input_kind = nil
   input_source_win = nil
 
   local cur_win = vim.api.nvim_get_current_win()
@@ -290,6 +292,7 @@ end
 --- Displays:
 ---   + New debugging session
 ---   + Import stacktrace from clipboard
+---   Compare saved traces... (if at least two are saved)
 ---   Current: <name or 'Untitled'>   <X> frames
 ---   Save current session... (if unsaved)
 ---   ─ Saved Sessions ─
@@ -299,9 +302,8 @@ end
 ---   r      rename selected saved session
 ---   d      delete selected saved session
 ---   q/Esc  close menu
----@param items table[] List of manager row descriptors:
----               { type = "new_session" | "import_clipboard" | "current_status" | "save_action" | "separator" | "session", ... }
----@param callbacks { on_new?: fun(), on_import_clipboard?: fun(), on_save?: fun(), on_select?: fun(session: table), on_rename?: fun(session: table), on_delete?: fun(session: table) }
+---@param items table[] List of manager row descriptors
+---@param callbacks { on_new?: fun(), on_import_clipboard?: fun(), on_compare?: fun(), on_save?: fun(), on_edit_note?: fun(), on_select?: fun(session: table), on_rename?: fun(session: table), on_delete?: fun(session: table) }
 function M.open_session_manager(items, callbacks)
   if active_win and vim.api.nvim_win_is_valid(active_win) then
     M.close()
@@ -365,6 +367,10 @@ function M.open_session_manager(items, callbacks)
       text = "+ New debugging session"
     elseif it.type == "import_clipboard" then
       text = "+ Import stacktrace from clipboard"
+    elseif it.type == "edit_note" then
+      text = "Edit session note"
+    elseif it.type == "compare" then
+      text = "Compare saved traces..."
     elseif it.type == "save_action" then
       text = "Save current session..."
     elseif it.type == "current_status" then
@@ -414,6 +420,10 @@ function M.open_session_manager(items, callbacks)
       local label = prefix .. name
       local pad = math.max(2, (win_width - 2) - strwidth(label) - suffix_w - 2)
       table.insert(lines, "  " .. label .. string.rep(" ", pad) .. suffix)
+    elseif it.type == "edit_note" then
+      table.insert(lines, "  Edit session note")
+    elseif it.type == "compare" then
+      table.insert(lines, "  Compare saved traces...")
     elseif it.type == "save_action" then
       table.insert(lines, "  Save current session...")
     elseif it.type == "separator" then
@@ -452,7 +462,9 @@ function M.open_session_manager(items, callbacks)
 
   for idx, it in ipairs(items) do
     local line_idx = idx - 1
-    if it.type == "new_session" or it.type == "import_clipboard" or it.type == "save_action" then
+    if it.type == "new_session" or it.type == "import_clipboard" or it.type == "save_action"
+      or it.type == "edit_note" or it.type == "compare"
+    then
       vim.api.nvim_buf_add_highlight(buf, ns_ui, "Title", line_idx, 0, -1)
     elseif it.type == "separator" then
       vim.api.nvim_buf_add_highlight(buf, ns_ui, "Comment", line_idx, 0, -1)
@@ -523,6 +535,12 @@ function M.open_session_manager(items, callbacks)
     elseif it.type == "import_clipboard" then
       M.close()
       if callbacks.on_import_clipboard then callbacks.on_import_clipboard() end
+    elseif it.type == "edit_note" then
+      M.close()
+      if callbacks.on_edit_note then callbacks.on_edit_note() end
+    elseif it.type == "compare" then
+      M.close()
+      if callbacks.on_compare then callbacks.on_compare() end
     elseif it.type == "save_action" then
       M.close()
       if callbacks.on_save then callbacks.on_save() end
@@ -567,11 +585,20 @@ function M.open_session_manager(items, callbacks)
   })
 end
 
---- Opens an interactive floating scratch buffer where the user can paste or type a stacktrace
----@param on_submit fun(text: string) Callback when the user submits the stacktrace
-function M.open_input(on_submit)
+--- Open a multiline scratch editor.
+---@param on_submit fun(text: string): boolean? Return false to keep a retryable editor open
+---@param opts? {name?: string, title?: string, text?: string, retry_on_failure?: boolean}
+function M.open_input(on_submit, opts)
+  opts = opts or {}
   if input_win and vim.api.nvim_win_is_valid(input_win) then
-    M.close_input()
+    if input_kind or opts.name then
+      vim.api.nvim_set_current_win(input_win)
+      if opts.name ~= input_kind then
+        vim.notify("Unwind: Save or close the open editor first.", vim.log.levels.WARN)
+      end
+    else
+      M.close_input()
+    end
     return
   end
 
@@ -589,11 +616,15 @@ function M.open_input(on_submit)
   local buf = vim.api.nvim_create_buf(false, true)
   input_buf = buf
 
-  pcall(vim.api.nvim_buf_set_name, buf, "unwind://input/" .. buf)
+  pcall(vim.api.nvim_buf_set_name, buf, "unwind://" .. (opts.name or "input") .. "/" .. buf)
   vim.bo[buf].buftype = "acwrite"
   vim.bo[buf].bufhidden = "wipe"
   vim.bo[buf].swapfile = false
   vim.bo[buf].buflisted = false
+  if opts.text then
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(opts.text, "\n", { plain = true }))
+    vim.bo[buf].modified = false
+  end
 
   local max_w = math.max(1, editor_width - 4)
   local max_h = math.max(1, editor_height - 4)
@@ -610,7 +641,7 @@ function M.open_input(on_submit)
     col = col,
     style = "minimal",
     border = "rounded",
-    title = " Unwind: Paste Stacktrace (<C-s> / :w to submit, q / <Esc> in normal mode to cancel) ",
+    title = opts.title or " Unwind: Paste Stacktrace (<C-s> / :w to submit, q / <Esc> in normal mode to cancel) ",
     title_pos = "center",
   }
 
@@ -628,6 +659,7 @@ function M.open_input(on_submit)
     return
   end
   input_win = win
+  input_kind = opts.name
 
   vim.wo[win].winhighlight = "Normal:NormalFloat,FloatBorder:FloatBorder,CursorLine:PmenuSel"
 
@@ -639,13 +671,17 @@ function M.open_input(on_submit)
     if not vim.api.nvim_buf_is_valid(buf) then return end
     local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
     local text = table.concat(lines, "\n")
+    if opts.retry_on_failure and on_submit(text) == false then
+      submitted = false
+      return
+    end
     vim.bo[buf].modified = false
     pcall(vim.cmd, "stopinsert")
 
     vim.schedule(function()
-      if input_session_id ~= current_session then return end
+      if input_session_id ~= current_session or not vim.api.nvim_buf_is_valid(buf) then return end
       M.close_input()
-      if on_submit then
+      if on_submit and not opts.retry_on_failure then
         on_submit(text)
       end
     end)
@@ -659,8 +695,8 @@ function M.open_input(on_submit)
   vim.keymap.set("n", "q", function() M.close_input() end, keymap_opts)
   vim.keymap.set("n", "<Esc>", function() M.close_input() end, keymap_opts)
 
-  vim.api.nvim_buf_create_user_command(buf, "W", submit, { desc = "Submit stacktrace" })
-  vim.api.nvim_buf_create_user_command(buf, "Write", submit, { desc = "Submit stacktrace" })
+  vim.api.nvim_buf_create_user_command(buf, "W", submit, { desc = "Submit buffer contents" })
+  vim.api.nvim_buf_create_user_command(buf, "Write", submit, { desc = "Submit buffer contents" })
 
   vim.api.nvim_create_autocmd("BufWriteCmd", {
     buffer = buf,

@@ -3,6 +3,18 @@
 
 local M = {}
 local is_windows = vim.fn.has("win32") == 1
+local uv = vim.uv or vim.loop
+
+--- Resolve existing paths and files whose parent exists but whose buffer is unsaved.
+function M.real_path(path)
+  local real = uv.fs_realpath(path)
+  if not real then
+    local parent = vim.fs.dirname(path)
+    local directory = parent and uv.fs_realpath(parent)
+    if directory then real = directory .. "/" .. vim.fs.basename(path) end
+  end
+  return vim.fs.normalize(real or path, { expand_env = false })
+end
 
 --- Check if running on Windows or if path contains Windows drive prefix
 ---@param path? string

@@ -9,6 +9,8 @@ local state = require("unwind.state")
 local text_util = require("unwind.text")
 local navigation = require("unwind.navigation")
 local ui = require("unwind.ui")
+local git = require("unwind.git")
+local revisions = require("unwind.revisions")
 
 local M = {}
 
@@ -153,6 +155,18 @@ function M.get_or_create()
     end,
   })
 
+  vim.api.nvim_create_autocmd("BufWritePost", {
+    group = augroup,
+    callback = function(args)
+      local session = state.current()
+      if not session or vim.bo[args.buf].buftype ~= "" or args.file == "" then return end
+      local path = vim.api.nvim_buf_get_name(args.buf)
+      if path ~= "" and revisions.refresh_source(session, path) then
+        session_actions.refresh_active_presentation(session)
+      end
+    end,
+  })
+
   vim.api.nvim_create_autocmd("BufWipeout", {
     group = augroup,
     buffer = buf,
@@ -209,7 +223,9 @@ function M.format_frame_line(frame, idx, session, win_width)
   local num_str = string.format("%2d", idx)
   local prefix = string.format(" %s%s ", marker, num_str)
   local basename = vim.fn.strtrans(vim.fs.basename(frame.file or frame.path or ""))
-  local line_number = string.format(":%d", frame.line or 1)
+  local location_status = frame.location_status or {}
+  local suffix = location_status.line and "~" or (location_status.stale and "!" or "")
+  local line_number = string.format(":%d%s", location_status.line or frame.line or 1, suffix)
   local status = is_avail and vim.fn.strtrans(frame.method or "") or "N/A"
   local strwidth = vim.api.nvim_strwidth
   win_width = win_width or 36
@@ -345,6 +361,7 @@ function M.render(session, target_buf, target_win)
 
   local frames = session.frames or {}
   local lines = {}
+  local shifts = {}
 
   if #frames == 0 then
     table.insert(lines, "")
@@ -352,6 +369,7 @@ function M.render(session, target_buf, target_win)
   else
     for idx, f in ipairs(frames) do
       table.insert(lines, M.format_frame_line(f, idx, session, win_width))
+      if f.location_status and f.location_status.line then shifts[f.uid] = f.location_status end
     end
   end
 
@@ -369,7 +387,7 @@ function M.render(session, target_buf, target_win)
   end
   vim.bo[buf].modified = false
   if buf == canonical_buf then
-    rendered_view = { buf = buf, session = session, frames = frames, width = win_width }
+    rendered_view = { buf = buf, session = session, frames = frames, width = win_width, shifts = shifts }
   end
 
   if #frames == 0 then
@@ -445,10 +463,12 @@ function M.update_chrome(session, win)
 
   local title = (session.name or "Untitled"):gsub("%%", "%%%%")
   local filter_str = session.filter_enabled and " [filtered]" or ""
+  local checkout_str = session.checkout_changed and " [checkout changed]" or ""
   local winbar_text = string.format(
-    " %%<Unwind: %s%s%%=%%{&modified ? '[+]  ' : ''}%%#UnwindSidebarMuted#? keys ",
+    " %%<Unwind: %s%s%s%%=%%{&modified ? '[+]  ' : ''}%%#UnwindSidebarMuted#? keys ",
     title,
-    filter_str
+    filter_str,
+    checkout_str
   )
   pcall(function() vim.wo[win].winbar = winbar_text end)
 
@@ -597,6 +617,8 @@ function M.synchronize(buf, session, opts)
   local reconciled_visible_frames = {}
   local actions_summary = {}
   local skipped_lines = {}
+  local shifts = rendered_view and rendered_view.buf == buf and rendered_view.shifts or {}
+  local shifts_to_sync = {}
 
   local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
 
@@ -611,10 +633,12 @@ function M.synchronize(buf, session, opts)
           if not seen_uids[uid] then
             seen_uids[uid] = true
             table.insert(reconciled_visible_frames, raw_frame)
+            if shifts[uid] then shifts_to_sync[raw_frame] = shifts[uid] end
           else
             -- Duplicate frame (yyp)
             local cloned = sessions.clone_frame(raw_frame)
             table.insert(reconciled_visible_frames, cloned)
+            if shifts[uid] then shifts_to_sync[cloned] = shifts[uid] end
             table.insert(actions_summary, string.format("Duplicate: %s:%d", cloned.file or cloned.path, cloned.line or 1))
           end
         else
@@ -683,6 +707,13 @@ function M.synchronize(buf, session, opts)
     table.insert(actions_summary, string.format("Reorder: %d frame(s) repositioned", reordered_count))
   end
 
+  for _, frame in ipairs(reconciled_visible_frames) do
+    local shift = shifts_to_sync[frame]
+    if shift then
+      table.insert(actions_summary, string.format("Update line: %s:%d → %d", frame.file, frame.line, shift.line))
+    end
+  end
+
   -- 4. If no semantic changes exist
   local has_semantic_changes = (#actions_summary > 0)
     or (#reconciled_visible_frames ~= #original_frames)
@@ -712,6 +743,22 @@ function M.synchronize(buf, session, opts)
     else
       -- cancel
       return false
+    end
+  end
+
+  if next(shifts_to_sync) then
+    local ctx = git.context()
+    ctx.disk_only = true
+    for index, frame in ipairs(reconciled_visible_frames) do
+      local shift = shifts_to_sync[frame]
+      if shift then
+        local updated, err = revisions.sync_shift(session, frame, shift, ctx)
+        if not updated then
+          vim.notify("Unwind: " .. err, vim.log.levels.WARN)
+          return false
+        end
+        reconciled_visible_frames[index] = updated
+      end
     end
   end
 
@@ -782,7 +829,7 @@ function M.setup_keymaps(buf)
     return state.current()
   end
 
-  bind("=", "= / :w", "Synchronize staged edits", function()
+  bind("=", "= / :w", "Sync trace edits and verified line updates", function()
     local s = get_active_session()
     if s then
       M.synchronize(buf, s)
@@ -853,9 +900,13 @@ function M.setup_keymaps(buf)
     end
   end, true)
 
-  bind("r", "r", "Refresh file availability", function()
+  bind("r", "r", "Refresh sources and checkout information", function()
     require("unwind").refresh_availability()
   end)
+
+  bind("g?", "g?", "Show selected frame's recorded location and checkout", function()
+    require("unwind").show_location(vim.api.nvim_win_get_cursor(0)[1])
+  end, true)
 
   bind("E", "E", "Export session to Markdown", function()
     local s = get_active_session()

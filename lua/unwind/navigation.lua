@@ -5,6 +5,8 @@ local parser = require("unwind.parser")
 local path_util = require("unwind.path")
 local decorator = require("unwind.decorator")
 local ui = require("unwind.ui")
+local git = require("unwind.git")
+local revisions = require("unwind.revisions")
 
 local function get_sidebar()
   return require("unwind.sidebar")
@@ -65,10 +67,29 @@ function M.jump_to_frame(session, idx)
 
   local frame = session.frames[idx]
   local root = session.root or vim.fs.normalize(vim.fn.getcwd())
+  local status = frame.location_status
+  if frame.source_anchor then
+    local ctx = git.context()
+    ctx.source_only = true
+    status = revisions.check(session, frame, ctx)
+    if revisions.update_status(session, frame, status) then
+      get_sidebar().render(session)
+    end
+  end
+
+  if revisions.needs_review(status) then
+    session.active_index = idx
+    session.active_file_index = frame.file_index or 0
+    decorator.clear()
+    get_sidebar().set_active(session, idx)
+    vim.notify("Unwind: Recorded source changed. Use :UnwindLocation to review it.", vim.log.levels.WARN)
+    return true, false
+  end
 
   -- Fast-path availability check on selection
   local file_entry = (frame.file_index and session.files) and session.files[frame.file_index] or nil
-  local target_candidate = (file_entry and file_entry.canonical_resolved)
+  local target_candidate = (status and status.source_path)
+    or (file_entry and file_entry.canonical_resolved)
     or frame.resolved_path
     or frame.file
 
@@ -147,11 +168,32 @@ function M.jump_to_frame(session, idx)
   end
 
   local bufnr = vim.api.nvim_get_current_buf()
+  if (frame.original_location or (status and status.source_path))
+    and git.outdated(git.path(target_path), git.context())
+  then
+    pcall(vim.cmd, string.format("%dchecktime", bufnr))
+    if git.outdated(git.path(target_path), git.context()) then
+      session.active_index = idx
+      decorator.clear()
+      get_sidebar().set_active(session, idx)
+      vim.notify("Unwind: Reload the source buffer before jumping to the recorded line.", vim.log.levels.WARN)
+      return true, false
+    end
+  end
   local line_count = vim.api.nvim_buf_line_count(bufnr)
-  local target_line = math.max(1, math.min(frame.line or 1, line_count))
+  local target_line = math.max(1, math.min((status and status.line) or frame.line or 1, line_count))
   local target_col = math.max(0, (frame.col or 1) - 1)
 
   local line_str = vim.api.nvim_buf_get_lines(bufnr, target_line - 1, target_line, false)[1] or ""
+  if status and status.source_path and frame.method_anchor
+    and vim.fn.sha256((line_str:gsub("\r$", ""))) ~= frame.source_anchor
+  then
+    session.active_index = idx
+    decorator.clear()
+    get_sidebar().set_active(session, idx)
+    vim.notify("Unwind: Source changed before the jump. Use :UnwindLocation to review it.", vim.log.levels.WARN)
+    return true, false
+  end
   local max_col = math.max(0, #line_str - 1)
   local clamped_col = math.min(target_col, max_col)
   if not pcall(vim.api.nvim_win_set_cursor, 0, { target_line, clamped_col }) then
@@ -280,25 +322,31 @@ function M.quickfix(session)
 
   for _, frame in ipairs(session.frames) do
     local file_entry = (frame.file_index and session.files) and session.files[frame.file_index] or nil
-    local navigable_path = (file_entry and file_entry.canonical_resolved)
+    local status = frame.location_status
+    local navigable_path = (status and status.source_path)
+      or (file_entry and file_entry.canonical_resolved)
       or frame.resolved_path
       or frame.file
 
-    local is_missing = (file_entry and file_entry.available == false) or (frame.navigable == false)
+    local is_missing = not (status and status.source_path)
+      and ((file_entry and file_entry.available == false) or frame.navigable == false)
+    local stale = revisions.needs_review(status)
 
     local method_text = (frame.method and frame.method ~= "") and ("at " .. frame.method) or nil
     local raw_text = (frame.raw_line and frame.raw_line ~= "") and frame.raw_line or nil
     local item_text = method_text or raw_text or (frame.file or "")
-    if is_missing then
+    if stale then
+      item_text = "[STALE] " .. item_text
+    elseif is_missing then
       item_text = "[N/A] " .. item_text
     end
 
     local qf_item = {
       filename = navigable_path,
-      lnum = frame.line or 1,
+      lnum = (status and status.line) or frame.line or 1,
       col = frame.col or 1,
       text = item_text,
-      valid = is_missing and 0 or 1,
+      valid = (stale or is_missing) and 0 or 1,
     }
     table.insert(qf_items, qf_item)
   end

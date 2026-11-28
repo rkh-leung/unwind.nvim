@@ -8,6 +8,7 @@ local sidebar = require("unwind.sidebar")
 local ui = require("unwind.ui")
 local navigation = require("unwind.navigation")
 local session_actions = require("unwind.session_actions")
+local revisions = require("unwind.revisions")
 
 local M = {}
 
@@ -46,6 +47,7 @@ function M.from_text(text, config, state, activate_fn)
   local session = sessions.create({
     root = root,
     frames = frames,
+    runtime_sha = revisions.trace_runtime_sha(text),
     filter_enabled = filter_enabled,
     transient = true,
     name = nil,
@@ -90,6 +92,7 @@ function M.from_clipboard(config, state, activate_fn)
   local session = sessions.create({
     root = root,
     frames = frames,
+    runtime_sha = revisions.trace_runtime_sha(text),
     name = nil,
     transient = true,
     filter_enabled = config.filter_out_of_project or false,

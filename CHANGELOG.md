@@ -2,6 +2,13 @@
 
 All notable changes to `unwind.nvim` are documented in this file.
 
+## [Unreleased]
+
+- Compare two saved traces with `:UnwindCompare` or the session manager. The read-only report preserves repeated frames, labels manual steps, and shows ordered differences, source and checkout telemetry, and the first imported-frame sequence difference.
+- Save multiline session notes and include them in full and compact Markdown exports. Full export includes all committed frames and explains missing or stale source inline.
+- Preview verified line shifts for unchanged methods in the same file. Sync the trace to save the new coordinates and preserve the first recorded location.
+- Record local checkout and optional runtime revisions. Detect changes at recorded lines and replace frames from the source cursor while retaining their original locations.
+
 ## [1.3.0] - 2026-11-12
 
 ### Added

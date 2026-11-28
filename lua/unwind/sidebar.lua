@@ -41,8 +41,13 @@ function M.get_sidebar_win(tab)
   return nil
 end
 
+local function is_comparison_window(win)
+  return vim.bo[vim.api.nvim_win_get_buf(win)].filetype == "unwindcompare"
+end
+
 local function is_source_window(win)
-  return vim.api.nvim_win_is_valid(win) and not M.is_sidebar_window(win) and not ui.is_floating(win)
+  return vim.api.nvim_win_is_valid(win) and not M.is_sidebar_window(win)
+    and not is_comparison_window(win) and not ui.is_floating(win)
 end
 
 --- Get a source window in the current tab
@@ -67,7 +72,7 @@ end
 --- If no other normal window exists, opens a normal split window rather than operating in the sidebar.
 function M.ensure_source_window()
   local cur_win = vim.api.nvim_get_current_win()
-  if M.is_sidebar_window(cur_win) then
+  if M.is_sidebar_window(cur_win) or is_comparison_window(cur_win) then
     local src_win = M.get_source_window()
     if src_win then
       pcall(vim.api.nvim_set_current_win, src_win)

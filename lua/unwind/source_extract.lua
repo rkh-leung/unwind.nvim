@@ -51,25 +51,28 @@ end
 --- Uses loaded Neovim buffer (including unsaved modifications) if one exists for the canonical path;
 --- otherwise reads cleanly from disk.
 ---@param abs_path string
+---@param disk_only? boolean
 ---@return { lines: string[], source_type: string, is_modified: boolean }|nil
-function M.read_source(abs_path)
+function M.read_source(abs_path, disk_only)
   if not abs_path or abs_path == "" then
     return nil
   end
 
-  local norm_path = vim.fs.normalize(abs_path)
-  local real_path = (vim.uv or vim.loop).fs_realpath(norm_path) or norm_path
+  local norm_path = vim.fs.normalize(abs_path, { expand_env = false })
+  local real_path = path_util.real_path(norm_path)
 
   -- Check if there is an existing loaded Neovim buffer
   local target_bufnr = nil
-  for _, b in ipairs(vim.api.nvim_list_bufs()) do
-    if vim.api.nvim_buf_is_valid(b) and vim.api.nvim_buf_is_loaded(b) then
-      local bname = vim.fs.normalize(vim.api.nvim_buf_get_name(b))
-      if bname ~= "" then
-        local real_bname = (vim.uv or vim.loop).fs_realpath(bname) or bname
-        if real_bname == real_path or bname == norm_path then
-          target_bufnr = b
-          break
+  if not disk_only then
+    for _, b in ipairs(vim.api.nvim_list_bufs()) do
+      if vim.api.nvim_buf_is_valid(b) and vim.api.nvim_buf_is_loaded(b) then
+        local bname = vim.fs.normalize(vim.api.nvim_buf_get_name(b), { expand_env = false })
+        if bname ~= "" then
+          local real_bname = path_util.real_path(bname)
+          if real_bname == real_path or bname == norm_path then
+            target_bufnr = b
+            break
+          end
         end
       end
     end
@@ -209,7 +212,7 @@ end
 --- Extract enclosing method, signature, or context excerpt for a frame
 ---@param abs_path string
 ---@param target_line number
----@param opts? { column?: number, col?: number, method_hint?: string, fallback_context_lines?: number, signature_only?: boolean }
+---@param opts? { column?: number, col?: number, method_hint?: string, fallback_context_lines?: number, signature_only?: boolean, disk_only?: boolean }
 ---@param ctx? table Optional per-export extraction context for caching
 ---@return {
 ---   kind: "method"|"signature"|"excerpt",
@@ -229,10 +232,11 @@ function M.extract(abs_path, target_line, opts, ctx)
   opts = opts or {}
   local method_hint = opts.method_hint
   local fallback_lines_count = opts.fallback_context_lines or 10
+  local cache_key = opts.disk_only and (abs_path .. "\0disk") or abs_path
 
   local file_entry = nil
   if ctx and ctx.sources then
-    file_entry = ctx.sources[abs_path]
+    file_entry = ctx.sources[cache_key]
   end
 
   if file_entry == false then
@@ -240,10 +244,10 @@ function M.extract(abs_path, target_line, opts, ctx)
   end
 
   if not file_entry then
-    local src = M.read_source(abs_path)
+    local src = M.read_source(abs_path, opts.disk_only)
     if not src then
       if ctx and ctx.sources then
-        ctx.sources[abs_path] = false
+        ctx.sources[cache_key] = false
       end
       return nil, { kind = "source", message = "Source could not be read." }
     end
@@ -289,7 +293,7 @@ function M.extract(abs_path, target_line, opts, ctx)
     }
 
     if ctx and ctx.sources then
-      ctx.sources[abs_path] = file_entry
+      ctx.sources[cache_key] = file_entry
     end
   end
 

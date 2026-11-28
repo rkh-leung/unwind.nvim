@@ -1,10 +1,12 @@
 ---@module "unwind.export"
---- Markdown export for active Unwind debugging sessions respecting filter state.
+--- Markdown export for active Unwind debugging sessions.
 
 local path_util = require("unwind.path")
 local source_extract = require("unwind.source_extract")
 local ui = require("unwind.ui")
 local sidebar = require("unwind.sidebar")
+local git = require("unwind.git")
+local revisions = require("unwind.revisions")
 
 local M = {}
 
@@ -49,7 +51,26 @@ local function compact_path(path, root)
   return path
 end
 
-local function render_compact(manifest, frames, file_paths, rows, methods, frame_to_method)
+local function append_session_note(lines, note)
+  if type(note) == "string" and vim.trim(note) ~= "" then
+    -- Keep literal note text from changing the report's headings or fences.
+    local fence = get_safe_fence(note)
+    vim.list_extend(lines, { "## Session note", "", fence .. "text" })
+    vim.list_extend(lines, vim.split(note, "\n", { plain = true }))
+    vim.list_extend(lines, { fence, "" })
+  end
+end
+
+local function append_revisions(lines, session, ctx)
+  local recorded, current, changed = revisions.primary_status(session, ctx)
+  table.insert(lines, "Primary checkout at capture: " .. revisions.describe(recorded))
+  if changed or (recorded and not current) then
+    table.insert(lines, "Current primary checkout: " .. revisions.describe(current))
+  end
+  vim.list_extend(lines, { "Runtime revision: " .. (session.runtime_sha or "unknown"), "" })
+end
+
+local function render_compact(manifest, session, ctx, frames, file_paths, rows, methods, frame_to_method)
   local lines = {
     "# Trace signatures",
     "",
@@ -58,11 +79,10 @@ local function render_compact(manifest, frames, file_paths, rows, methods, frame
       manifest.filter_enabled and "project only" or "all sources", manifest.included_frames, manifest.total_frames),
     "Declarations reflect local source. Manual frames are investigation steps.",
     "",
-    "## Files",
-    "",
-    "Relative paths start at the project root.",
-    "",
   }
+  append_revisions(lines, session, ctx)
+  append_session_note(lines, session.note)
+  vim.list_extend(lines, { "## Files", "", "Relative paths start at the project root.", "" })
   for id, path in ipairs(file_paths) do
     table.insert(lines, string.format("- F%d: %s", id, table_cell(path)))
   end
@@ -94,6 +114,9 @@ local function render_compact(manifest, frames, file_paths, rows, methods, frame
     end
     if frame.note and frame.note ~= "" then
       status = status .. "\nNote: " .. frame.note
+    end
+    for _, detail in ipairs(row.revisions) do
+      status = status .. "\n" .. detail
     end
     table.insert(lines, string.format("| %d | %s | %s | %s |",
       idx, location, table_cell(status), frame.origin == "manual" and "manual" or "trace"))
@@ -134,23 +157,11 @@ function M.build(session, opts)
   local compact = opts.mode == "compact"
   local root = session.root or vim.fs.normalize(vim.fn.getcwd())
   local filter_enabled = session.filter_enabled == true
-  local total_frames = session.raw_frames and #session.raw_frames or 0
-
-  -- 1. FRAME SELECTION & FILTERING
-  -- When filter is enabled: use session.frames (the authoritative filtered collection)
-  -- When filter is disabled: use session.raw_frames (all frames in active session)
-  local included_frames
-  if filter_enabled then
-    included_frames = session.frames or {}
-  else
-    included_frames = session.raw_frames or {}
-  end
-
+  local raw_frames = session.raw_frames or {}
+  local total_frames = #raw_frames
+  local included_frames = compact and filter_enabled and (session.frames or {}) or raw_frames
   local included_count = #included_frames
-  local excluded_count = total_frames - included_count
-  if excluded_count < 0 then
-    excluded_count = 0
-  end
+  local excluded_count = math.max(0, total_frames - included_count)
 
   local project_name = vim.fs.basename(root)
   if not project_name or project_name == "" then
@@ -158,7 +169,8 @@ function M.build(session, opts)
   end
 
   local session_name = session.name or "Untitled"
-  local mode_desc = filter_enabled and "Filtered — project source only" or "Unfiltered — all sources"
+  local sidebar_filter = filter_enabled and "project source only" or "all sources"
+  local git_ctx = git.context()
 
   local warnings = {}
   local manifest = {
@@ -180,8 +192,11 @@ function M.build(session, opts)
   table.insert(lines, "")
   table.insert(lines, string.format("Session: %s", session_name))
   table.insert(lines, string.format("Project: %s", project_name))
-  table.insert(lines, string.format("Filter: %s", mode_desc))
+  table.insert(lines, "Sidebar filter: " .. sidebar_filter)
+  table.insert(lines, "Export scope: all committed frames")
   table.insert(lines, "")
+  if not compact then append_revisions(lines, session, git_ctx) end
+  append_session_note(lines, session.note)
 
   -- Diagnostic preamble for receiving LLM
   table.insert(lines, "> **Diagnostic Context & Source Revision Notice**")
@@ -206,29 +221,38 @@ function M.build(session, opts)
   local context_excerpts = 0
   local method_dedup_map = {} -- key: resolved_path + ":" + start_line + ":" + end_line -> method_index
   local frame_to_method_idx = {} -- included_idx -> method_index or nil
-  local stale_frame_reasons = {}
+  local unavailable_reasons = {}
   local inline_warning_indexes = {}
   local reported_parser_warnings = {}
   local file_ids, file_paths, compact_rows = {}, {}, {}
+  local frame_revision_details = {}
   local canonical_paths = {}
-  local uv = vim.uv or vim.loop
-  local compact_root = compact and (uv.fs_realpath(root) or root)
+  local compact_root = compact and path_util.real_path(root)
+
+  local function record_unavailable(idx, frame, reason)
+    unavailable_reasons[idx] = reason
+    table.insert(warnings, string.format("Frame %d (%s): %s", idx, frame.file or frame.path or "unknown", reason))
+    inline_warning_indexes[#warnings] = true
+  end
 
   local extraction_ctx = source_extract.create_context()
   local ok_extract, extract_err = pcall(function()
     for idx, frame in ipairs(included_frames) do
-      local abs_target = frame.resolved_path or frame.path or frame.file
+      local location_status = (frame.checkout or frame.source_anchor) and revisions.check(session, frame, git_ctx)
+      local details = revisions.location_details(session, frame, location_status)
+      frame_revision_details[idx] = details
+      local verified_path = location_status and location_status.source_path
+      local abs_target = verified_path or frame.resolved_path or frame.path or frame.file
       if abs_target and not path_util.is_absolute(abs_target) then
         abs_target = root .. "/" .. abs_target
       end
-      abs_target = abs_target and vim.fs.normalize(abs_target) or nil
+      if abs_target then
+        local canonical = canonical_paths[abs_target] or path_util.real_path(abs_target)
+        canonical_paths[abs_target] = canonical
+        abs_target = canonical
+      end
       local row
       if compact then
-        if abs_target then
-          local canonical = canonical_paths[abs_target] or uv.fs_realpath(abs_target) or abs_target
-          canonical_paths[abs_target] = canonical
-          abs_target = canonical
-        end
         local key = abs_target and path_util.comparison_key(abs_target)
           or (frame.file or frame.path or "")
         local file_id = file_ids[key]
@@ -237,23 +261,35 @@ function M.build(session, opts)
           file_ids[key] = file_id
           file_paths[file_id] = abs_target and compact_path(abs_target, compact_root) or "Unknown file"
         end
-        row = { file_id = file_id }
+        row = { file_id = file_id, revisions = details }
         compact_rows[idx] = row
       end
 
-      local is_available = abs_target and (path_util.is_file(abs_target) or (vim.uv or vim.loop).fs_stat(abs_target) ~= nil) and frame.navigable ~= false
+      local is_available = abs_target and (
+        (path_util.is_file(abs_target, git_ctx.stat) and (verified_path or frame.navigable ~= false))
+        or git_ctx.buffers[abs_target]
+      )
+      local source_issue
+      if location_status and location_status.line then
+        source_issue = "Sync the verified line update before exporting current source for this frame."
+      elseif revisions.needs_review(location_status) then
+        source_issue = "Review the recorded location before using current source."
+      elseif not is_available then
+        source_issue = "Source file unavailable."
+      end
 
-      if not is_available then
-        if row then row.issue = "Source file unavailable." end
+      if source_issue then
+        if row then row.issue = source_issue end
         frame_to_method_idx[idx] = nil
         manifest.unavailable_sources = manifest.unavailable_sources + 1
-        table.insert(warnings, string.format("Source file unavailable for frame %d: %s", frame.raw_index or idx, frame.file or frame.path or "unknown"))
+        record_unavailable(idx, frame, source_issue)
       else
         local extracted, failure = source_extract.extract(abs_target, frame.line, {
           column = frame.col or frame.column,
           method_hint = frame.method,
           fallback_context_lines = opts.fallback_context_lines,
           signature_only = compact,
+          disk_only = (verified_path or session.checkout_revisions) and git.outdated(abs_target, git_ctx),
         }, extraction_ctx)
 
         if row then row.issue = failure and failure.message or (extracted and extracted.warning) end
@@ -266,9 +302,7 @@ function M.build(session, opts)
           frame_to_method_idx[idx] = nil
           if not compact and failure and failure.kind == "out_of_range" then
             manifest.incomplete_extractions = manifest.incomplete_extractions + 1
-            stale_frame_reasons[idx] = failure.message
-            table.insert(warnings, string.format("Frame %d (%s): %s", idx, frame.file or frame.path or "unknown", failure.message))
-            inline_warning_indexes[#warnings] = true
+            record_unavailable(idx, frame, failure.message)
           elseif compact and (not failure or failure.kind ~= "source") then
             manifest.incomplete_extractions = manifest.incomplete_extractions + 1
             if not parser_failure then
@@ -278,7 +312,7 @@ function M.build(session, opts)
             end
           else
             manifest.unavailable_sources = manifest.unavailable_sources + 1
-            table.insert(warnings, string.format("Could not read or extract source for frame %d: %s:%d", frame.raw_index or idx, frame.file or frame.path, frame.line or 1))
+            record_unavailable(idx, frame, failure and failure.message or "Source could not be extracted.")
           end
         else
           if extracted.warning and not parser_failure then
@@ -334,7 +368,7 @@ function M.build(session, opts)
   manifest.extracted_methods = method_items
   local text_util = require("unwind.text")
   if compact then
-    lines = render_compact(manifest, included_frames, file_paths, compact_rows, method_items, frame_to_method_idx)
+    lines = render_compact(manifest, session, git_ctx, included_frames, file_paths, compact_rows, method_items, frame_to_method_idx)
     manifest.export_bytes = #table.concat(lines, "\n")
     manifest.export_size = text_util.format_bytes(manifest.export_bytes)
     return { lines = lines, warnings = warnings, manifest = manifest }
@@ -348,31 +382,35 @@ function M.build(session, opts)
     local method_idx = frame_to_method_idx[idx]
     local origin_suffix = (frame.origin == "manual") and " [manual]" or ""
 
-    table.insert(lines, string.format('%d. <a id="unwind-frame-%d"></a>%s%s', frame_num, frame_num, method_label, origin_suffix))
+    vim.list_extend(lines, { string.format("### Frame %d", frame_num), "", method_label .. origin_suffix, "" })
 
     local display_file = frame.file or frame.path or "unknown"
     local line_num = frame.line or 1
     local col_num = frame.col or frame.column
     local file_line_str = (col_num and col_num > 1) and string.format("%s:%d:%d", display_file, line_num, col_num) or string.format("%s:%d", display_file, line_num)
 
-    table.insert(lines, string.format("   File: %s", file_line_str))
+    table.insert(lines, string.format("- File: %s", file_line_str))
 
     if frame.note and frame.note ~= "" then
-      table.insert(lines, string.format("   Annotation: %s", frame.note))
+      table.insert(lines, string.format("- Annotation: %s", frame.note))
+    end
+
+    for _, detail in ipairs(frame_revision_details[idx]) do
+      table.insert(lines, "- " .. detail)
     end
 
     if method_idx then
       local m_item = method_items[method_idx]
       local label_prefix = (m_item.kind == "excerpt") and "Excerpt" or "Method"
-      table.insert(lines, string.format("   Source: [%s %d](#unwind-source-%d)", label_prefix, method_idx, method_idx))
+      table.insert(lines, string.format("- Source: [%s %d](#%s-%d)", label_prefix, method_idx, label_prefix:lower(), method_idx))
       method_frame_links[method_idx] = method_frame_links[method_idx] or {}
       local trace_location = col_num and col_num > 1 and string.format("%d:%d", line_num, col_num) or tostring(line_num)
-      table.insert(method_frame_links[method_idx], string.format("[Frame %d, line %s](#unwind-frame-%d)",
+      table.insert(method_frame_links[method_idx], string.format("[Frame %d, line %s](#frame-%d)",
         frame_num, trace_location, frame_num))
     else
-      table.insert(lines, "   Source: Unavailable")
-      if stale_frame_reasons[idx] then
-        table.insert(lines, "   Warning: " .. stale_frame_reasons[idx])
+      table.insert(lines, "- Source: Unavailable")
+      if unavailable_reasons[idx] then
+        table.insert(lines, "- Warning: " .. unavailable_reasons[idx])
       end
     end
 
@@ -389,8 +427,7 @@ function M.build(session, opts)
   else
     for _, item in ipairs(method_items) do
       local label_prefix = (item.kind == "excerpt") and "Excerpt" or "Method"
-      table.insert(lines, string.format('### <a id="unwind-source-%d"></a>%s %d — %s', item.id, label_prefix, item.id, item.method_name))
-      table.insert(lines, "")
+      vim.list_extend(lines, { string.format("### %s %d", label_prefix, item.id), "", item.method_name, "" })
       table.insert(lines, string.format("File: %s", item.file))
       if item.source_type and item.source_type ~= "disk" then
         table.insert(lines, string.format("Source origin: %s", item.source_type))

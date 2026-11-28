@@ -49,7 +49,7 @@ fv:close()
 
 state.set_root(test_root)
 
-print("--> [Export Spec 1] Filtered mode exports only project frames & methods...")
+print("--> [Export Spec 1] Full export includes all committed frames in a filtered session...")
 do
   unwind.clear()
   local sess = sessions.create({
@@ -59,37 +59,34 @@ do
     filter_enabled = true,
     frames = {
       { file = "app/models/user.lua", line = 2, method = "find_user", note = "Project note 1" },
-      { file = "vendor/bundle/gems/helper.lua", line = 2, method = "vendor_helper", note = "Vendor note should not leak" },
+      { file = "vendor/bundle/gems/helper.lua", line = 2, method = "vendor_helper", note = "Vendor annotation" },
+      { file = "app/models/user.lua", line = 3, method = "find_user", origin = "manual" },
       { file = "app/controllers/account.lua", line = 2, method = "update_account", note = "Project note 2" },
     },
   })
   unwind.activate_session(sess)
 
   -- Verify session derived frames filtered out the vendor file
-  assert_eq(#sess.frames, 2, "2 project frames survived filter")
-  assert_eq(#sess.raw_frames, 3, "3 raw frames total in session")
+  assert_eq(#sess.frames, 3, "3 project frames survived filter")
+  assert_eq(#sess.raw_frames, 4, "4 raw frames total in session")
 
   local res = export.build(sess)
   local full_text = table.concat(res.lines, "\n")
+  assert_true(full_text:find("Sidebar filter: project source only", 1, true))
+  assert_true(full_text:find("Export scope: all committed frames", 1, true))
+  assert_eq(res.manifest.included_frames, 4)
+  assert_eq(res.manifest.excluded_frames, 0)
 
-  assert_true(full_text:find("Filter: Filtered — project source only") ~= nil, "header records filtered mode")
-  assert_true(full_text:find("Frames in session: 3") ~= nil, "total frames is 3")
-  assert_true(full_text:find("Frames included: 2") ~= nil, "included frames is 2")
-  assert_true(full_text:find("Frames excluded by filter: 1") ~= nil, "excluded frames is 1")
-
-  -- Check Investigation Path
-  assert_true(full_text:find("find_user") ~= nil, "includes find_user")
-  assert_true(full_text:find("update_account") ~= nil, "includes update_account")
-  assert_true(full_text:find("vendor_helper") == nil, "vendor_helper NOT in filtered export")
-
-  -- Check Annotations
-  assert_true(full_text:find("Project note 1") ~= nil, "includes Project note 1")
-  assert_true(full_text:find("Project note 2") ~= nil, "includes Project note 2")
-  assert_true(full_text:find("Vendor note should not leak") == nil, "vendor annotation does not leak into filtered export")
-
-  -- Check Source Methods: only project methods extracted
-  assert_true(full_text:find("Method 1 — find_user") ~= nil or full_text:find("find_user") ~= nil, "find_user source present")
-  assert_true(full_text:find("vendor_helper") == nil, "vendor source code NEVER read or included")
+  local project = assert(full_text:find("### Frame 1\n\nfind_user", 1, true))
+  local vendor = assert(full_text:find("### Frame 2\n\nvendor_helper", 1, true))
+  local manual = assert(full_text:find("### Frame 3\n\nfind_user [manual]", 1, true))
+  local final = assert(full_text:find("### Frame 4\n\nupdate_account", 1, true))
+  assert_true(project < vendor and vendor < manual and manual < final, "full export preserves committed sequence")
+  assert_true(full_text:find("Vendor annotation", 1, true))
+  assert_true(full_text:find("return 42", 1, true), "vendor source is extracted")
+  assert_true(full_text:find("Trace frames: [Frame 1, line 2](#frame-1), [Frame 3, line 3](#frame-3)", 1, true))
+  assert_true(full_text:find("Trace frames: [Frame 2, line 2](#frame-2)", 1, true))
+  assert_eq(#sess.frames, 3, "export leaves the sidebar filter applied")
 end
 
 print("--> [Export Spec 2] Unfiltered mode exports all frames including libraries & unavailable files...")
@@ -113,7 +110,7 @@ do
   local res = export.build(sess)
   local full_text = table.concat(res.lines, "\n")
 
-  assert_true(full_text:find("Filter: Unfiltered — all sources") ~= nil, "header records unfiltered mode")
+  assert_true(full_text:find("Sidebar filter: all sources", 1, true), "header records unfiltered sidebar")
   assert_true(full_text:find("Frames in session: 3") ~= nil, "total frames is 3")
   assert_true(full_text:find("Frames included: 3") ~= nil, "included frames is 3")
   assert_true(full_text:find("Frames excluded by filter: 0") ~= nil, "excluded frames is 0")
@@ -125,7 +122,8 @@ do
 
   -- Missing file is reported without crashing
   assert_true(full_text:find("missing.lua") ~= nil, "missing file entry present in path")
-  assert_true(full_text:find("Source: Unavailable") ~= nil, "missing file marked as unavailable")
+  assert_true(full_text:find("missing.lua:10\n- Source: Unavailable\n- Warning: Source file unavailable.", 1, true),
+    "the missing source has an inline reason")
   assert_true(full_text:find("Unavailable sources: 1") ~= nil, "export summary counts unavailable sources")
 end
 
@@ -150,8 +148,8 @@ do
 
   local res = export.build(sess)
   local full_text = table.concat(res.lines, "\n")
-  assert_true(full_text:find("Filter: Filtered — project source only") ~= nil, "reflects toggled filtered state")
-  assert_true(full_text:find("vendor_helper") == nil, "vendor frame excluded")
+  assert_true(full_text:find("Sidebar filter: project source only", 1, true), "reflects toggled sidebar filter")
+  assert_true(full_text:find("vendor_helper", 1, true), "full export still includes vendor frame")
 end
 
 print("--> [Export Spec 4] Snapshot behavior: toggling filter after export does not alter existing buffer...")
@@ -173,13 +171,13 @@ do
   local export_win = vim.api.nvim_open_win(vim.api.nvim_create_buf(false, true), true, {
     relative = "editor", width = 80, height = 20, row = 0, col = 0
   })
-  local bufnr = export.export_to_buffer(sess)
+  local bufnr = export.export_to_buffer(sess, { mode = "compact" })
   assert_true(bufnr > 0, "export buffer created")
   vim.api.nvim_win_set_buf(export_win, bufnr)
 
   local snap_lines_before = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   local snap_text_before = table.concat(snap_lines_before, "\n")
-  assert_true(snap_text_before:find("Filter: Filtered — project source only") ~= nil)
+  assert_true(snap_text_before:find("Filter: project only · 1/2 frames included", 1, true))
   assert_true(snap_text_before:find("vendor_helper") == nil)
 
   -- Toggle filter to disabled afterward (navigates in source window)
@@ -231,10 +229,10 @@ do
   assert_eq(#sess.frames, 1, "only mapped local frame survives filter")
   assert_eq(sess.frames[1].method, "handle_req")
 
-  local res = export.build(sess)
-  local full_text = table.concat(res.lines, "\n")
-  assert_true(full_text:find("handle_req") ~= nil, "mapped file included in export")
-  assert_true(full_text:find("vendor_helper") == nil, "vendor file excluded")
+  local res = export.build(sess, { mode = "compact" })
+  local markdown = table.concat(res.lines, "\n")
+  assert_true(markdown:find("handle_req", 1, true), "mapped file included in compact export")
+  assert_true(not markdown:find("vendor_helper", 1, true), "vendor file excluded from compact export")
 
   unwind.setup({ path_mappings = {} })
 end
@@ -259,15 +257,16 @@ do
   local full_text = table.concat(res.lines, "\n")
 
   -- Both occurrences in investigation path
-  assert_true(full_text:find('1. <a id="unwind-frame-1"></a>find_user', 1, true))
-  assert_true(full_text:find('2. <a id="unwind-frame-2"></a>find_user', 1, true))
-  assert_true(full_text:find('3. <a id="unwind-frame-3"></a>update_account', 1, true))
+  assert_true(full_text:find("### Frame 1\n\nfind_user", 1, true))
+  assert_true(full_text:find("### Frame 2\n\nfind_user", 1, true))
+  assert_true(full_text:find("### Frame 3\n\nupdate_account", 1, true))
 
   -- Both frame 1 and 2 reference Method 1
-  local _, references = full_text:gsub(vim.pesc("Source: [Method 1](#unwind-source-1)"), "")
+  local _, references = full_text:gsub(vim.pesc("Source: [Method 1](#method-1)"), "")
   assert_eq(references, 2, "both frames link to the same method block")
-  assert_true(full_text:find('<a id="unwind-source-1"></a>Method 1', 1, true), "method block has a stable anchor")
-  assert_true(full_text:find("Trace frames: [Frame 1, line 2](#unwind-frame-1), [Frame 2, line 3](#unwind-frame-2)", 1, true),
+  assert_true(full_text:find("### Method 1\n\nfind_user", 1, true), "method heading has a stable link target")
+  assert_true(not full_text:find("<a id=", 1, true), "links do not need raw HTML anchors")
+  assert_true(full_text:find("Trace frames: [Frame 1, line 2](#frame-1), [Frame 2, line 3](#frame-2)", 1, true),
     "deduplicated source links back to every frame and its trace line")
 
   -- Unique methods extracted should be 2 (find_user and update_account)
@@ -739,13 +738,28 @@ do
   assert_eq(#result.manifest.extracted_methods, 1, "the in-range frame still gets an excerpt")
   assert_true(not markdown:find("unrelated EOF text", 1, true), "stale frame never emits the end of the file")
   local warning = "Recorded line 2 is outside the current source (1 line)."
-  assert_true(markdown:find("shortened.lua:2\n   Source: Unavailable\n   Warning: " .. warning, 1, true),
+  assert_true(markdown:find("shortened.lua:2\n- Source: Unavailable\n- Warning: " .. warning, 1, true),
     "warning appears on the stale frame")
   local _, warning_count = markdown:gsub(vim.pesc(warning), "")
   assert_eq(warning_count, 1, "warning does not repeat in the summary")
   assert_true(table.concat(result.warnings, "\n"):find(warning, 1, true), "export warning status includes the stale frame")
-  assert_true(markdown:find("[Excerpt 1](#unwind-source-1)", 1, true), "in-range excerpt has a forward link")
-  assert_true(markdown:find("[Frame 2, line 4](#unwind-frame-2)", 1, true), "in-range excerpt links back to its frame")
+  assert_true(markdown:find("[Excerpt 1](#excerpt-1)", 1, true), "in-range excerpt has a forward link")
+  assert_true(markdown:find("[Frame 2, line 4](#frame-2)", 1, true), "in-range excerpt links back to its frame")
+end
+
+print("--> Full and compact exports can read a source that exists only in a loaded buffer...")
+do
+  local path = test_root .. "/app/unsaved-new.lua"
+  local buf = vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_buf_set_name(buf, path)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "local function new_source()", "  return 73", "end" })
+  local session = { root = test_root, raw_frames = { { path = path, file = path, line = 2, navigable = false } } }
+  for _, mode in ipairs({ "full", "compact" }) do
+    local result = export.build(session, { mode = mode })
+    assert_eq(result.manifest.unavailable_sources, 0)
+    assert_eq(result.manifest.extracted_methods[1].source_type, "buffer (unsaved)")
+  end
+  vim.api.nvim_buf_delete(buf, { force = true })
 end
 
 isolated.cleanup()

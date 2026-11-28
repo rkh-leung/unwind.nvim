@@ -4,55 +4,12 @@
 
 package.path = "./lua/?.lua;./lua/?/init.lua;" .. package.path
 
-local uv = vim.uv or vim.loop
-
-local function percentile(sorted, p)
-  if #sorted == 0 then
-    return 0
-  end
-
-  local idx = math.ceil(#sorted * p)
-  idx = math.max(1, math.min(idx, #sorted))
-  return sorted[idx]
-end
-
-local function benchmark(name, iterations, fn, warmup_count)
-  warmup_count = warmup_count ~= nil and warmup_count or 5
-  for _ = 1, warmup_count do
-    fn()
-  end
-
-  collectgarbage("collect")
-
-  local samples = {}
-
-  for i = 1, iterations do
-    local start = uv.hrtime()
-    fn()
-    samples[i] = (uv.hrtime() - start) / 1e6
-  end
-
-  table.sort(samples)
-
-  local median = percentile(samples, 0.50)
-  local p95 = percentile(samples, 0.95)
-
-  print(string.format(
-    "%-40s median=%8.3f ms  p95=%8.3f ms",
-    name,
-    median,
-    p95
-  ))
-
-  return {
-    name = name,
-    median_ms = median,
-    p95_ms = p95,
-  }
+local measure = dofile("bench/timing.lua").measure
+local function benchmark(name, iterations, fn, warmup_count, check)
+  return measure(name, fn, { samples = iterations, warmup = warmup_count or 5, check = check })
 end
 
 local test_env = require("tests.helpers.environment")
-local env_setup = test_env.setup_isolated_env()
 
 local parser = require("unwind.parser")
 local collector = require("unwind.collector")
@@ -61,9 +18,11 @@ local sidebar = require("unwind.sidebar")
 local unwind = require("unwind")
 
 local cwd = test_env.create_temp_dir("bench_root_")
+local original_notify = vim.notify
+vim.notify = function() end
 
 print("=========================================================================")
-print(string.format("Unwind Benchmarks | Neovim %s | Lua %s", tostring(vim.version()), _VERSION))
+print(string.format("Neovim %s · %s", tostring(vim.version()), jit and jit.version or _VERSION))
 print("=========================================================================")
 
 local results = {}
@@ -90,8 +49,8 @@ do
   local trace_2mb = table.concat(lines)
 
   table.insert(results, benchmark("2 MiB mixed parse", 10, function()
-    parser.parse(trace_2mb, { root = cwd, max_frames = 1000 })
-  end))
+    return parser.parse(trace_2mb, { root = cwd, max_frames = 1000 })
+  end, nil, function(frames) assert(#frames == math.floor(counter / 100)) end))
 end
 
 -- 2. Parser: 1000 frames using one repeated path
@@ -103,8 +62,8 @@ do
   local trace_1000_repeated = table.concat(lines, "\n")
 
   table.insert(results, benchmark("1000 repeated path parse", 20, function()
-    parser.parse(trace_1000_repeated, { root = cwd, max_frames = 1000 })
-  end))
+    return parser.parse(trace_1000_repeated, { root = cwd, max_frames = 1000 })
+  end, nil, function(frames) assert(#frames == 1000) end))
 end
 
 -- 3. Parser: 1000 frames using unique paths
@@ -116,8 +75,8 @@ do
   local trace_1000_unique = table.concat(lines, "\n")
 
   table.insert(results, benchmark("1000 unique path parse", 20, function()
-    parser.parse(trace_1000_unique, { root = cwd, max_frames = 1000 })
-  end))
+    return parser.parse(trace_1000_unique, { root = cwd, max_frames = 1000 })
+  end, nil, function(frames) assert(#frames == 1000 and frames[1].path ~= frames[1000].path) end))
 end
 
 -- 4. Parser: 5000-frame Python traceback capped to 1000
@@ -130,9 +89,9 @@ do
   table.insert(lines, 'ZeroDivisionError: division by zero')
   local trace_python_5000 = table.concat(lines, "\n")
 
-  table.insert(results, benchmark("5000 Python frames", 15, function()
-    parser.parse(trace_python_5000, { root = cwd, max_frames = 1000 })
-  end))
+  table.insert(results, benchmark("5000 Python frames, retain 1000", 15, function()
+    return parser.parse(trace_python_5000, { root = cwd, max_frames = 1000 })
+  end, nil, function(frames) assert(#frames == 1000 and frames[1].line == 10000) end))
 end
 
 -- 5 & 6. Collector: 1000 frames, filtering disabled and enabled
@@ -153,20 +112,20 @@ do
   end
 
   table.insert(results, benchmark("collector filter off", 20, function()
-    collector.collect(raw_frames, {
+    return collector.collect(raw_frames, {
       root = cwd,
       filter_vendor = false,
       ignore_patterns = { "vendor/bundle/" },
     })
-  end))
+  end, nil, function(result) assert(#result.frames == 1000) end))
 
   table.insert(results, benchmark("collector filter on", 20, function()
-    collector.collect(raw_frames, {
+    return collector.collect(raw_frames, {
       root = cwd,
       filter_vendor = true,
       ignore_patterns = { "vendor/bundle/" },
     })
-  end))
+  end, nil, function(result) assert(#result.frames == 500) end))
 end
 
 -- 7. Sessions: repeated mutation of a 1000-frame transient session
@@ -182,13 +141,17 @@ do
     })
   end
 
-  table.insert(results, benchmark("1000-frame session mutation", 20, function()
-    local session = sessions.create({ root = cwd, transient = true, frames = base_frames })
+  table.insert(results, benchmark("Create transient session, 1000 missing frames", 20, function()
+    return sessions.create({ root = cwd, transient = true, frames = base_frames })
+  end, nil, function(session) assert(#session.raw_frames == 1000 and not session.saved) end))
+
+  local session = sessions.create({ root = cwd, transient = true, frames = base_frames })
+  table.insert(results, benchmark("10 add/remove pairs in an existing 1000-frame session", 20, function()
     for i = 1, 10 do
       sessions.add_frame(session, { file = "src/bar.py", line = i, col = 1 })
       sessions.remove_frame(session, 1)
     end
-  end))
+  end, nil, function() assert(#session.raw_frames == 1000 and session.raw_frames[1000].file == "src/bar.py") end))
 end
 
 -- 8. Sessions: save project containing multiple 1000-frame saved sessions
@@ -214,9 +177,9 @@ do
     table.insert(saved_sessions, sess)
   end
 
-  table.insert(results, benchmark("saved-session persistence", 10, function()
-    sessions.save(cwd, saved_sessions)
-  end))
+  table.insert(results, benchmark("Write three saved sessions, 1000 frames each", 20, function()
+    return sessions.save(cwd, saved_sessions)
+  end, nil, function(ok) assert(ok, "fixture sessions were not persisted") end))
 
   local filepath = sessions.storage_path(cwd)
   pcall(os.remove, filepath)
@@ -244,13 +207,18 @@ do
   end))
 
   local name_prefix = "edited_step_"
-  table.insert(results, benchmark("1000-row sidebar changed render", 20, function()
-    name_prefix = name_prefix == "edited_step_" and "call_step_" or "edited_step_"
-    for i, frame in ipairs(frames) do
-      frame.method = name_prefix .. i
-    end
+  table.insert(results, measure("1000-row sidebar render with changed labels", function()
     sidebar.render(session)
-  end))
+  end, {
+    prepare = function()
+      name_prefix = name_prefix == "edited_step_" and "call_step_" or "edited_step_"
+      for i, frame in ipairs(frames) do frame.method = name_prefix .. i end
+    end,
+    check = function()
+      local line = vim.api.nvim_buf_get_lines(require("unwind.buffer").get(), 0, 1, false)[1]
+      assert(line and line:find(name_prefix, 1, true))
+    end,
+  }))
 
   sidebar.hide()
 end
@@ -259,12 +227,14 @@ end
 do
   local ok_ruby, ruby_resolver = pcall(require, "unwind.resolvers.ruby")
   if ok_ruby and ruby_resolver and ruby_resolver.resolve then
-    local gem_path = "/usr/local/bundle/gems/rack-2.2.8/lib/rack.rb"
-    table.insert(results, benchmark("Ruby repeated-path resolve", 50, function()
+    local gem_path = "/gems/unwind-bench-unavailable-0.0.0/lib/fixture.rb"
+    table.insert(results, benchmark("Ruby cached missing gem lookup, 100 calls", 50, function()
+      local source
       for _ = 1, 100 do
-        ruby_resolver.resolve(gem_path, { root = cwd })
+        source = ruby_resolver.resolve(gem_path, { root = cwd })
       end
-    end))
+      return source
+    end, nil, function(source) assert(source == nil, "the benchmark expects a cached miss") end))
   end
 end
 
@@ -272,7 +242,7 @@ end
 do
   local raw_frames = {}
   for i = 1, 1000 do
-    local path = string.format("/gems/activerecord-7.1.0/lib/active_record/relation_%d.rb", i % 20)
+    local path = string.format("/gems/unwind-bench-unavailable-0.0.0/lib/relation_%d.rb", i % 20)
     table.insert(raw_frames, {
       file = path,
       path = path,
@@ -285,11 +255,11 @@ do
   local session = sessions.create({ root = cwd, transient = true, frames = raw_frames })
   unwind.state.active_session = session
 
-  -- In unoptimized main, this performs 1000 Ruby process invocations per run.
-  -- 0 warmup and 1 iteration allows baseline to finish without timeout.
-  table.insert(results, benchmark("Ruby refresh", 1, function()
+  table.insert(results, benchmark("Refresh 1000 frames with 20 unresolved Ruby paths", 7, function()
     unwind.refresh_availability()
-  end, 0))
+  end, 1, function()
+    assert(#session.frames == 1000 and session.frames[1].navigable == false)
+  end))
 
   unwind.clear()
 end
@@ -297,15 +267,17 @@ end
 -- 12. Markdown export: repeated text fixture (lightweight Markdown assembly)
 do
   local export = require("unwind.export")
+  local fixture = cwd .. "/trace_excerpt.txt"
+  assert(vim.fn.writefile({ "first line", "recorded line", "last line" }, fixture) == 0)
   local export_frames = {}
   for i = 1, 200 do
     table.insert(export_frames, {
-      file = "tests/fixtures/dummy.txt",
-      resolved_path = cwd .. "/tests/fixtures/dummy.txt",
-      line = 1,
+      file = "trace_excerpt.txt",
+      resolved_path = fixture,
+      line = 2,
       col = 1,
       method = "step_" .. (i % 10),
-      raw_line = "tests/fixtures/dummy.txt:1",
+      raw_line = "trace_excerpt.txt:2",
     })
   end
   local session = sessions.create({
@@ -315,16 +287,20 @@ do
     frames = export_frames,
   })
 
-  table.insert(results, benchmark("Markdown export build — repeated text fixture", 10, function()
-    export.build(session)
+  table.insert(results, benchmark("Full export build, 200 frames share one text excerpt", 20, function()
+    return export.build(session)
+  end, nil, function(report)
+    local manifest = report.manifest
+    assert(manifest.included_frames == 200 and manifest.unavailable_sources == 0)
+    assert(#manifest.extracted_methods == 1 and manifest.extracted_methods[1].kind == "excerpt")
   end))
 end
 
--- 13. Markdown export: multiple methods in real Lua/Ruby source
+-- 13. Markdown export: multiple methods in real Lua source
 do
   local export = require("unwind.export")
-  local ruby_fixture_path = cwd .. "/bench_methods.lua"
-  local r_file = io.open(ruby_fixture_path, "w")
+  local fixture_path = cwd .. "/bench_methods.lua"
+  local r_file = assert(io.open(fixture_path, "w"))
   for m = 1, 20 do
     r_file:write(string.format("local function method_%d()\n  local x = %d\n  return x * 2\nend\n\n", m, m))
   end
@@ -336,7 +312,7 @@ do
     local line_num = (method_num - 1) * 5 + 2
     table.insert(multi_frames, {
       file = "bench_methods.lua",
-      resolved_path = ruby_fixture_path,
+      resolved_path = fixture_path,
       line = line_num,
       col = 3,
       method = "method_" .. method_num,
@@ -351,9 +327,18 @@ do
     frames = multi_frames,
   })
 
-  table.insert(results, benchmark("Markdown export build — multi-method source", 10, function()
-    export.build(session_multi)
-  end))
+  local parser_ok, lua_parser = pcall(vim.treesitter.get_string_parser, "return 1", "lua")
+  if parser_ok and lua_parser then
+    table.insert(results, benchmark("Full export build, 200 frames across 20 Lua methods", 20, function()
+      return export.build(session_multi)
+    end, nil, function(report)
+      local methods = report.manifest.extracted_methods
+      assert(#methods == 20 and report.manifest.unavailable_sources == 0)
+      for _, method in ipairs(methods) do assert(method.kind == "method") end
+    end))
+  else
+    print("Skipped Lua-method export benchmark: Lua Tree-sitter parser unavailable")
+  end
 end
 
 -- 14. Session frame reorder action (200 frames)
@@ -395,23 +380,33 @@ Traceback (most recent call last):
   File "lib/db.py", line 12, in query
     raise ConnectionError("timeout")
 ]]
-  table.insert(results, benchmark("Async parser latency (small trace)", 10, function()
-    local done = false
-    async_parser.parse_async(test_trace, function()
+  local sync_parse = parser.parse
+  local fallback_calls = 0
+  parser.parse = function(...)
+    fallback_calls = fallback_calls + 1
+    return sync_parse(...)
+  end
+  table.insert(results, benchmark("Async worker startup through parse callback, 3 frames", 20, function()
+    local done, result, failure
+    local worker = async_parser.parse_async(test_trace, function(frames, err)
       done = true
+      result, failure = frames, err
     end)
-    local start_t = uv.hrtime()
-    while not done and (uv.hrtime() - start_t) < 5e9 do
-      vim.wait(5, function() return done end)
-    end
-  end, 2))
+    assert(vim.wait(5000, function() return done end, 5), "Async parser benchmark timed out")
+    if failure then error(failure) end
+    return result, worker
+  end, 2, function(result, worker)
+    assert(result and #result == 3, "Async parser benchmark returned unexpected frames")
+    assert(worker and fallback_calls == 0, "Async benchmark fell back to the in-process parser")
+  end))
+  parser.parse = sync_parse
 end
 
 print("=========================================================================")
 print("Benchmark run complete.")
 print("=========================================================================")
 
-env_setup.cleanup()
+vim.notify = original_notify
 test_env.cleanup_all()
 
 return results

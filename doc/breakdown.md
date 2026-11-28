@@ -22,6 +22,8 @@ Paths in the middle column are relative to `lua/unwind/` unless shown as a repos
 | Source navigation | `navigation.lua`, `location.lua`, `decorator.lua` | Choose source windows, recheck availability, jump by frame or file, and annotate the source with virtual lines. Resolve manual locations from Tree-sitter or the cursor. |
 | Ruby resolution | `resolvers/ruby/init.lua`, `environment.lua`, `path.lua`, `gems.lua`, `git_gems.lua`, `stdlib.lua` within `resolvers/ruby/` | Discover and cache the project's Ruby environment, then locate versioned gems, Bundler Git gems, and standard-library sources. Shared binary and environment helpers live in `resolvers/common.lua`. The manager adapters cover rbenv, asdf, mise, chruby, RVM, and system Ruby. |
 | Search and export | `picker.lua`, `export.lua`, `source_extract.lua` | Pass normalized items to built-in and registered pickers. Generate a Markdown buffer from committed frames, notes, and extracted methods or context. |
+| Checkout provenance | `revisions.lua`, `git.lua`, `method_anchor.lua` | Capture checkout context, verify local source, and propose same-file shifts for exact method matches. |
+| Saved trace comparison | `compare.lua`, `alignment.lua` | Match full disk snapshots in occurrence order, surface recorded checkout and source differences, and render a read-only report in its own split. |
 | Extension API | `hooks.lua`, `events.lua` | Register named pickers and subscribe to `session_created`, `session_activated`, `session_changed`, and `session_deleted`. Resolver, UI component, and exporter registrations are registries for integrations to retrieve and invoke. |
 
 The import and refresh paths call `parser.resolve_and_normalize_path`. The separate `resolvers/init.lua` and `resolvers/workspace.lua` modules expose their own resolution helpers. Check the call site when changing path precedence.
@@ -33,7 +35,7 @@ The import and refresh paths call `parser.resolve_and_normalize_path`. The separ
 - **Tab scope.** Split ownership and preferred source windows are local to a tab. The active session, staged text, and session metadata are shared. Closing a view preserves the other views and their ability to sync. Jumps should leave other tabs' cursors and editable floating input alone.
 - **Files and presentation.** Navigation checks the filesystem before opening a source file. A loaded buffer can supply unsaved text to an export. Source decorators and sidebar extmarks are runtime presentation state.
 - **Persistence.** Keep durable frame details separate from runtime indexes and window handles. Test rollback after failed writes and protection of malformed saved data when changing the schema or mutations.
-- **Output.** Quickfix and Markdown export use the visible projection. Markdown reports contain a byte count calculated from the generated document text. Keep manually recorded and imported frame origins distinguishable in source and export views.
+- **Output.** Quickfix and compact Markdown use the visible projection. Full Markdown and saved trace comparison use the complete committed path. Comparison reads disk snapshots and must preserve the active session and any staged edits. Keep manually recorded and imported frame origins distinguishable.
 
 ## Tests and benchmarks
 
@@ -46,6 +48,13 @@ Run the full suite with `./scripts/test.sh`. The runner starts each tracked or u
 | Editing and navigation | [`sidebar_spec.lua`](../tests/sidebar_spec.lua), [`buffer_edit_spec.lua`](../tests/buffer_edit_spec.lua), [`decoration_sync_spec.lua`](../tests/decoration_sync_spec.lua), and [`regression_fixes_spec.lua`](../tests/regression_fixes_spec.lua) |
 | Session storage and lifecycle | [`session_spec.lua`](../tests/session_spec.lua), [`persistence_validation_spec.lua`](../tests/persistence_validation_spec.lua), [`state_spec.lua`](../tests/state_spec.lua), [`isolation_spec.lua`](../tests/isolation_spec.lua), and [`hooks_spec.lua`](../tests/hooks_spec.lua) |
 | Search, source extraction, and export | [`picker_spec.lua`](../tests/picker_spec.lua), [`location_spec.lua`](../tests/location_spec.lua), [`source_extract_spec.lua`](../tests/source_extract_spec.lua), and [`export_spec.lua`](../tests/export_spec.lua) |
+| Notes and checkout provenance | [`session_note_spec.lua`](../tests/session_note_spec.lua), [`checkout_metadata_spec.lua`](../tests/checkout_metadata_spec.lua), and [`git_revision_spec.lua`](../tests/git_revision_spec.lua) |
+| Verified line shifts | [`method_shift_spec.lua`](../tests/method_shift_spec.lua) |
+| Saved trace comparison | [`trace_alignment_spec.lua`](../tests/trace_alignment_spec.lua) and [`trace_compare_spec.lua`](../tests/trace_compare_spec.lua) |
 | Background jobs and resources | [`async_parser_spec.lua`](../tests/async_parser_spec.lua), [`leak_spec.lua`](../tests/leak_spec.lua), and [`perf_spec.lua`](../tests/perf_spec.lua) |
 
 For sidebar changes, also try the workflow in the terminal UI. Stage an edit with a native Vim command, hide the sidebar, open it in another tab, then sync and check both views. Run `./scripts/benchmark.sh` for wall-clock measurements. See the [performance report](performance-report.md) for how to interpret those results.
+
+For line shifts, save a trace, insert lines above a traced method, and write the source. Verify the sidebar shows the new line with a `~` suffix and follows it when jumping. Sync with `=` and reopen the trace to verify the saved coordinate. An edit inside the method should require review.
+
+For comparison changes, save two traces on separate checkouts, stage a sidebar edit, then open the comparison from the session menu. Inspect the baseline labels, repeat counts, checkout metadata, and remaining differences. Close the report with `q` and verify the staged edit is still present.

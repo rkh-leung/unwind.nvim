@@ -19,6 +19,8 @@ local keymaps_mod = require("unwind.keymaps")
 local validator = require("unwind.config.validator")
 local hooks = require("unwind.hooks")
 local async_parser = require("unwind.async.parser")
+local git = require("unwind.git")
+local revisions = require("unwind.revisions")
 
 local M = {}
 
@@ -279,11 +281,10 @@ function M.activate_session(session)
   local current = state.current()
   if session ~= current and not trace.allow_session_update(current) then return false end
   state.set_current(session)
-  if session.root then
-    state.ensure_sessions_loaded(session.root)
-  end
+  local saved_sessions = session.root and state.ensure_sessions_loaded(session.root)
 
-  M.rebuild_derived(session)
+  session_actions.rebuild_derived(session, M.config, session.root, session.saved == true)
+  session_actions.refresh_revisions(session, saved_sessions)
   sidebar.open(session, get_sidebar_callbacks(session))
   events.emit("session_activated", session)
 
@@ -295,6 +296,12 @@ function M.activate_session(session)
     session.active_file_index = 0
     decorator.clear()
     sidebar.render(session)
+  end
+  if session.stale_locations > 0 then
+    vim.notify(string.format("Unwind: %d recorded locations need review. Use :UnwindLocation.", session.stale_locations),
+      vim.log.levels.WARN)
+  elseif session.checkout_changed then
+    vim.notify("Unwind: Checkout changed. Use :UnwindLocation to review a frame.", vim.log.levels.WARN)
   end
 end
 
@@ -605,6 +612,26 @@ function M.add_current_location(opts)
   vim.notify(string.format("Unwind: Added location %s:%d to session.", frame_data.file or frame_data.path, frame_data.line), vim.log.levels.INFO)
 end
 
+--- Select two persisted sessions without activating either one.
+function M.compare_saved_traces()
+  local saved = sessions.load(state.get_root())
+  if #saved < 2 then
+    vim.notify("Unwind: Save two traces in this project to compare them.", vim.log.levels.WARN)
+    return
+  end
+
+  local function label(session)
+    return vim.fn.strtrans(session.name)
+  end
+  vim.ui.select(saved, { prompt = "Select baseline trace", format_item = label }, function(baseline)
+    if not baseline then return end
+    local others = vim.tbl_filter(function(session) return session ~= baseline end, saved)
+    vim.ui.select(others, { prompt = "Compare with " .. label(baseline), format_item = label }, function(comparison)
+      if comparison then require("unwind.compare").open(baseline, comparison) end
+    end)
+  end)
+end
+
 --- Open persistent session manager menu
 function M.menu()
   local root = state.get_root()
@@ -613,6 +640,9 @@ function M.menu()
   local items = {}
   table.insert(items, { type = "new_session" })
   table.insert(items, { type = "import_clipboard" })
+  if #saved_sessions >= 2 then
+    table.insert(items, { type = "compare" })
+  end
   table.insert(items, { type = "blank" })
 
   local session = state.current()
@@ -636,6 +666,7 @@ function M.menu()
       size_str = sz_str,
       is_exact = is_exact,
     })
+    table.insert(items, { type = "edit_note" })
     if not session.saved then
       table.insert(items, { type = "save_action" })
     end
@@ -675,10 +706,29 @@ function M.menu()
     on_import_clipboard = function()
       M.ingest_clipboard()
     end,
+    on_compare = M.compare_saved_traces,
     on_save = function()
       if session then
         M.prompt_save_session(session)
       end
+    end,
+    on_edit_note = function()
+      ui.open_input(function(text)
+        if state.current() ~= session then
+          vim.notify("Unwind: The active session changed while editing the note.", vim.log.levels.WARN)
+          return false
+        end
+        local ok, err = sessions.set_note(session, text, saved_sessions)
+        if not ok then
+          vim.notify("Unwind: " .. err, vim.log.levels.ERROR)
+        end
+        return ok
+      end, {
+        name = "session-note",
+        title = " Session note  |  :w save  |  q cancel ",
+        text = session.note or "",
+        retry_on_failure = true,
+      })
     end,
     on_select = function(selected_session)
       M.activate_session(selected_session)
@@ -785,7 +835,63 @@ end
 --- Refresh file availability
 function M.refresh_availability()
   local session = state.current()
-  session_actions.refresh_availability(session, M.config)
+  if not session then return end
+  session_actions.refresh_availability(session, M.config, state.ensure_sessions_loaded(session.root))
+end
+
+local function revision_frame(session, index)
+  local frame = session and session.frames and session.frames[index or session.active_index]
+  if not frame then
+    vim.notify("Unwind: No frame at that index.", vim.log.levels.WARN)
+  end
+  return frame
+end
+
+function M.show_location(index)
+  local session = state.current()
+  local frame = revision_frame(session, index)
+  if not frame then return end
+  local status = revisions.check(session, frame, git.context())
+  if revisions.update_status(session, frame, status) then
+    session_actions.refresh_active_presentation(session)
+  end
+  local details = {
+    string.format("Unwind: Recorded location %s:%d:%d", frame.path or frame.file, frame.line or 1, frame.col or 1),
+    "Runtime revision: " .. (session.runtime_sha or "unknown"),
+  }
+  vim.list_extend(details, revisions.location_details(session, frame, status))
+  if not status.recorded and not session.checkout_revisions and not frame.checkout then
+    table.insert(details, "Recorded checkout: unknown")
+  end
+  if status.stale then
+    table.insert(details, "Place the cursor at the intended source and run :UnwindReplace " .. (index or session.active_index) .. ".")
+  end
+  vim.notify(table.concat(details, "\n"), vim.log.levels.INFO)
+end
+
+function M.replace_location(index)
+  local session = state.current()
+  if not revision_frame(session, index) then return end
+  M.replace_frame_in_session(session, index or session.active_index)
+end
+
+function M.set_runtime_revision(text)
+  local session = state.current()
+  if not session then
+    vim.notify("Unwind: No active session.", vim.log.levels.WARN)
+    return
+  end
+  local sha = git.sha(text)
+  if text ~= "" and not sha then
+    vim.notify("Unwind: Enter a full Git commit SHA.", vim.log.levels.WARN)
+    return
+  end
+  local ok, err = sessions.set_runtime_revision(session, sha, state.ensure_sessions_loaded(session.root))
+  if not ok then
+    vim.notify("Unwind: " .. err, vim.log.levels.ERROR)
+  else
+    vim.notify("Unwind: Runtime revision " .. (sha and ("set to " .. sha) or "cleared") .. ".", vim.log.levels.INFO)
+  end
 end
 
 --- Get normalized frame items for active or given session

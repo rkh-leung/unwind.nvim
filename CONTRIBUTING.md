@@ -20,6 +20,8 @@ Thank you for your interest in contributing to `unwind.nvim`!
    ./scripts/benchmark.sh
    ```
 
+   Pass `core` or `features` to run one suite. The feature suite measures source-save previews and trace sync separately. See the [performance report](doc/performance-report.md) for the fixtures and timing boundaries.
+
 ## Pull Request Guidelines
 
 - Ensure tests pass with `./scripts/test.sh`.

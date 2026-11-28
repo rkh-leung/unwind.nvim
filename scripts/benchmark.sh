@@ -1,30 +1,50 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# scripts/benchmark.sh - Microbenchmark runner executing in an isolated environment
+# Run the benchmark suites in separate, isolated Neovim processes.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
+case "${1:-all}" in
+  all) SUITES=(benchmark features) ;;
+  core) SUITES=(benchmark) ;;
+  features) SUITES=(features) ;;
+  *) echo "Usage: $0 [all|core|features]" >&2; exit 2 ;;
+esac
+if [[ $# -gt 1 ]]; then
+  echo "Usage: $0 [all|core|features]" >&2
+  exit 2
+fi
+
 TEMP_ISOLATED_DIR="$(mktemp -d -t unwind_bench_XXXXXX)"
-export XDG_STATE_HOME="${TEMP_ISOLATED_DIR}/state"
-export XDG_DATA_HOME="${TEMP_ISOLATED_DIR}/data"
-export XDG_CONFIG_HOME="${TEMP_ISOLATED_DIR}/config"
-export XDG_CACHE_HOME="${TEMP_ISOLATED_DIR}/cache"
-
-mkdir -p "${XDG_STATE_HOME}" "${XDG_DATA_HOME}" "${XDG_CONFIG_HOME}" "${XDG_CACHE_HOME}"
-
 cleanup() {
   rm -rf "${TEMP_ISOLATED_DIR}"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 cd "${REPO_ROOT}"
 
-echo "=========================================================="
-echo "Unwind Headless Benchmark Runner"
-echo "Repository: ${REPO_ROOT}"
-echo "Isolated State: ${XDG_STATE_HOME}"
-echo "=========================================================="
+for suite in "${SUITES[@]}"; do
+  (
+    root="${TEMP_ISOLATED_DIR}/${suite}"
+    export TMPDIR="${root}/tmp"
+    export XDG_STATE_HOME="${root}/state"
+    export XDG_DATA_HOME="${root}/data"
+    export XDG_CONFIG_HOME="${root}/config"
+    export XDG_CACHE_HOME="${root}/cache"
+    export NVIM_LOG_FILE="${root}/nvim.log"
+    export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+    unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
+    unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+    mkdir -p "${TMPDIR}" "${XDG_STATE_HOME}" "${XDG_DATA_HOME}" "${XDG_CONFIG_HOME}" "${XDG_CACHE_HOME}"
 
-nvim --headless -u NONE -c "set rtp+=." -c "luafile bench/benchmark.lua" -c "qa!"
+    echo "Unwind headless benchmark · ${suite}"
+    nvim --headless -u NONE -i NONE -n -c "set rtp+=." \
+      -c "lua local ok, err = xpcall(function() dofile('bench/${suite}.lua') end, debug.traceback); if not ok then print(err); vim.cmd('cquit 1') end" \
+      -c "qa!"
+    echo
+  )
+done

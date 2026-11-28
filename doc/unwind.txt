@@ -30,6 +30,7 @@ Open |:UnwindMenu| or press `<leader>w` to create or open a session. Use
 and `q` or `<Esc>` to close the menu. Select "Save current session..." or
 press `s` in the trace view to name and save a session. Saved sessions
 persist as JSON under stdpath("state")/unwind/, keyed by project root.
+Use |:UnwindCompare| to compare two saved sessions from the project.
 
 ==============================================================================
 2. CONFIGURATION                                                *unwind-config*
@@ -99,7 +100,23 @@ buffer shortcuts are available independently of the global maps.
     Open the interactive paste window.
 
 :UnwindMenu                          *:UnwindMenu*
-    Toggle the session manager.
+    Toggle the session manager. Choose Edit session note to open a multiline
+    editor for the current session. Use :w to apply the note or q in normal
+    mode to cancel. Write an empty editor to clear the note. Saved sessions
+    retain their notes, and both Markdown exports include nonempty notes.
+
+:UnwindCompare                       *:UnwindCompare*
+    Choose the baseline and a second saved session from the current project.
+    Also available as "Compare saved traces..." in the session manager when
+    the project has at least two saved sessions.
+
+    The read-only report uses complete saved paths, including hidden frames,
+    repeated occurrences, and manual steps. It shows the first difference
+    with context and the remaining differences in order. The imported
+    sequence summary skips manual steps. An aligned coordinate can carry
+    a source discrepancy or a checkout change. Different coordinates
+    appear as additions and removals.
+    Press q to close the split. Staged edits and saved sessions are preserved.
 
 :UnwindAdd [index]                   *:UnwindAdd*
 :UnwindAddBefore                     *:UnwindAddBefore*
@@ -126,21 +143,42 @@ buffer shortcuts are available independently of the global maps.
     Edit the active frame's note. Submit an empty note to remove it.
 
 :UnwindRefresh                       *:UnwindRefresh*
-    Recheck file availability and path resolution. Staged text is preserved.
+    Recheck file availability, path resolution, and Git checkout information.
+    Staged text is preserved.
+
+:UnwindLocation [frame]              *:UnwindLocation*
+    Show the recorded location, checkout, runtime revision, and any
+    source discrepancy or verified current line. Frame numbers refer to visible
+    trace rows and default to the active frame.
+
+:UnwindReplace [frame]               *:UnwindReplace*
+    Replace a frame with the exact cursor location in the source window.
+    Keeps the original recorded location and annotation, and captures
+    checkout metadata for the replacement. Also available with e on a
+    trace row.
+
+:UnwindRuntimeRevision [sha]         *:UnwindRuntimeRevision*
+    Set the full Git SHA that produced the trace. Omit the SHA to clear it.
+    A "Runtime revision: <sha>" line in an imported trace also sets it.
 
 :UnwindToggleFilter                  *:UnwindToggleFilter*
     Hide or show vendor and out-of-workspace frames.
 
 :UnwindQuickfix                      *:UnwindQuickfix*
     Open the current frame list in quickfix.
+    Verified line shifts use their current coordinates. Locations that require
+    source review appear as invalid [STALE] entries.
 
 :UnwindExport [full|compact]         *:UnwindExport*
-    Export the current frame list to a Markdown scratch buffer. Full mode
-    includes method bodies or context excerpts. Both modes respect the filter.
-    In full mode, frames and their source blocks link to each other. A recorded
-    line outside the current source gets a warning on its frame and no excerpt.
-    Use `:UnwindExport compact` for a file index, one row per frame, inline
-    failure reasons, and deduplicated method declarations.
+    Export the session to a Markdown scratch buffer. Full mode is the default.
+    It includes all committed frames in order, including frames hidden by the
+    sidebar filter. Frames link to their method bodies or context excerpts.
+    Missing source and recorded lines outside the current file get inline
+    warnings. Pending verified shifts are reported at their recorded
+    coordinates and need a trace sync before current source is included.
+    Compact mode applies the sidebar filter and includes a file
+    index, one row per visible frame, and deduplicated method declarations.
+    Session notes appear as literal text and preserve their paragraph breaks.
     With a trace active, run :checkhealth unwind to check its language parsers.
     Use :write {file} to save it.
 
@@ -169,10 +207,11 @@ In the sidebar or |:UnwindBuffer|:
     e           Replace the selected frame with the source location.
     a           Add or edit the selected frame's note.
     /           Search frames. <leader>f is an alias.
-    r           Refresh file availability.
+    r           Refresh file availability and Git checkout information.
+    g?          Show the selected frame's recorded location and checkout.
     s           Prompt for a name and save the session.
     E           Export to Markdown.
-    = / :w      Synchronize staged edits.
+    = / :w      Sync staged edits and verified line updates.
     <BS>        Discard staged edits.
     q           Close this view. The last view defaults to keeping staged
                 edits when there are pending trace changes.
@@ -183,6 +222,17 @@ is false. Resolve staged changes before switching sessions, clearing the
 active session, or changing the filter. Staged rows are shared across open
 trace views, so you can sync from another tab. Frame jumps stay in the tab
 where they were initiated.
+
+A line number with a ~ suffix marks a verified shift within the same file.
+Saving the source, reopening the trace, or refreshing can reveal the shift
+when the exact named method and captured line still match. Jumping uses the
+verified line. Press = or use :w in the trace view to sync the new coordinate.
+Unwind rechecks the written source and retains the first recorded location.
+Verification requires a supported Tree-sitter parser and a file up to 256 KiB.
+Frames captured without method fingerprints keep recorded-line checks.
+A ! suffix marks a recorded line that needs review.
+Use |:UnwindReplace| for an edited or ambiguous method or a move to another
+file. Git plugins are optional for using Unwind and play no role in verification.
 
 ==============================================================================
 5. HOOKS AND EXTENSIBILITY                                       *unwind-hooks*

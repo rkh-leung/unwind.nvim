@@ -50,7 +50,7 @@ These normal-mode keys also work in `:UnwindBuffer`.
 | `r` | Recheck file availability and source resolution. |
 | `s` | Prompt for a name and save the session. |
 | `E` | Open a Markdown investigation export. |
-| `=` or `:w` | Review and synchronize staged edits. |
+| `=` or `:w` | Review and sync staged edits and verified line updates. |
 | `Backspace` (`<BS>`) | Discard staged edits. |
 | `q` | Close this trace view. When the last view has staged changes, the prompt defaults to **Keep staged**. |
 
@@ -61,7 +61,7 @@ From a source window, `:UnwindAddBefore` and `:UnwindAddAfter` insert beside the
 1. Focus the sidebar. Use `dd` to stage a deletion, cut and paste with `dd` and `p` to reorder, or use `yyp` to duplicate a frame. You can also insert a line such as `src/worker.lua:42` with `i` or `A` on a blank row. To create a blank row, use `:put =''`.
 2. Check for `[+]` in the header. The footer switches to the sync and discard shortcuts while edits are staged. Use normal Vim undo and redo while editing.
 3. To continue in another tab, toggle the sidebar there with `:UnwindSidebar`. The staged rows are shared. You can hide a sidebar with the same command and reopen it later.
-4. Press `=` or run `:w` in any trace view. The confirmation lists additions, deletions, duplicates, and reordering. Choose **Sync**, **Discard**, or **Cancel**. Set `confirm_sync = false` to apply edits directly.
+4. Press `=` or run `:w` in any trace view. The confirmation lists additions, deletions, duplicates, reordering, and verified line updates. Choose **Sync**, **Discard**, or **Cancel**. Set `confirm_sync = false` to apply edits directly.
 
 When the vendor filter is enabled, synchronization preserves hidden frames. Refresh updates file availability while preserving staged text. Resolve staged edits before switching sessions, clearing the active session, changing the filter, or running an action that changes the committed rows.
 
@@ -75,6 +75,12 @@ Open the session manager with `<leader>w` or `:UnwindMenu`. It lists actions to 
 - Press `q` or `Esc` to close the menu.
 
 Untitled sessions live in memory. Saved sessions are stored as JSON under `stdpath("state")/unwind/`, keyed by project root. Changes to saved sessions, including synced frame edits and notes, persist across restarts. `:UnwindClear` clears the active session and its source decorations. Saved sessions remain available in the menu.
+
+### Compare two saved traces
+
+Run `:UnwindCompare` or choose **Compare saved traces...** from the session menu. Select the baseline first, then a second saved session from the same project. The read-only split shows additions, removals, source discrepancies, and checkout changes in trace order. It shows the first difference with nearby frames and separately identifies the first imported-frame sequence difference. Press `q` to close the report.
+
+The comparison uses all committed frames, including hidden vendor frames, repeated occurrences, and manual investigation steps. Matching uses repository paths and available line, column, and method information. An aligned coordinate with different captured text is flagged for review. A path or line change appears as a removal and an addition. The report leaves both sessions, the active session, and staged sidebar edits intact.
 
 ## Resolve paths and filter dependencies
 
@@ -97,9 +103,25 @@ Use `:UnwindToggleFilter` to hide or show vendor and out-of-workspace frames. Se
 ## Search and export
 
 - **Search.** Run `:UnwindSearch` or `:UnwindFind`, then select a frame. In `auto` mode, Unwind tries fzf-lua, Telescope, Snacks, and mini.pick in that order, with `vim.ui.select` as the fallback. Select `picker = "select"` to use the built-in fallback directly. With fzf-lua, `Ctrl-a` annotates a selection and `Ctrl-d` removes it from the session.
-- **Quickfix.** Run `:UnwindQuickfix` to populate and open the quickfix list for the current frame view. Use `:cnext` and `:cprev` to navigate it.
-- **Markdown.** Run `:UnwindExport` or press `E` in the sidebar. The scratch buffer contains the investigation path, notes, filter status, source extraction warnings, and byte count. In rendered Markdown, frames and their source blocks link to each other. Each block lists the trace lines that reference it. A recorded line outside the current file gets an inline warning, and context excerpts are reserved for in-range locations. Exports prefer loaded buffers, including unsaved source changes. Sync staged trace edits first to include them, then write the export with a command such as `:write /tmp/investigation.md`.
-- **Compact signatures.** Run `:UnwindExport compact` for a deduplicated file index, one row per frame, inline failure reasons, and one copy of each declaration. It uses the same frame filter and preserves annotations and manual frame markers. Signature extraction uses Tree-sitter.
+- **Quickfix.** Run `:UnwindQuickfix` to populate and open the quickfix list for the current frame view. Use `:cnext` and `:cprev` to navigate it. Locations that require checkout review are marked `[STALE]`.
+- **Markdown.** Run `:UnwindExport`, `:UnwindExport full`, or press `E` in the sidebar to export all committed frames in order, including vendor frames hidden in the sidebar and manual steps. In rendered Markdown, frames and their source blocks link to each other. Missing source and recorded lines outside the current file get inline warnings. Exports prefer loaded buffers, including unsaved source changes. Sync staged trace edits first to include them, then write the export with a command such as `:write /tmp/investigation.md`.
+- **Compact signatures.** Run `:UnwindExport compact` for a deduplicated file index, one row per visible frame, inline failure reasons, and one copy of each declaration. It applies the sidebar filter and preserves annotations and manual frame markers. Signature extraction uses Tree-sitter.
+
+To add investigation context, open `:UnwindMenu` and choose **Edit session note**. Use `:w` to apply the multiline note or `q` in normal mode to cancel. Save an empty editor to clear the note. It is stored with the session and appears as literal text near the top of both export formats.
+
+## Git checkout provenance
+
+Unwind records the local Git commit and branch when a session or source location is captured. Manual frames can record a different checkout, and frames in sibling repositories carry their own repository context. If you know the commit that produced a trace, include a `Runtime revision: <full SHA>` line in the trace or set it with `:UnwindRuntimeRevision <full SHA>`. Running the command without a SHA clears it.
+
+Use `:UnwindRefresh` to check the current checkout and compare recorded lines against local source. Unwind stores a fingerprint of the captured line, which can flag changes even within the same checkout. A branch switch at the same SHA is shown as checkout context. Sessions without fingerprints can still show checkout changes.
+
+If lines are added or removed around an unchanged named method, the sidebar shows the verified current line with a `~` suffix, such as `:42~`. Source writes in Neovim, reopening the trace, and `:UnwindRefresh` can reveal the shift. Navigation and quickfix use the verified line. Press `=` or run `:w` in the trace buffer to save the coordinate. Sync rechecks the written source and retains the first recorded location. Exports report pending shifts and include current source for those frames once you sync them. Saved comparison uses committed coordinates.
+
+Verification uses exact Tree-sitter method and line fingerprints in the same file, with a supported parser and a source file up to 256 KiB. It works outside Git and requires no Git plugin. Older frames without a method fingerprint keep their recorded-line checks. Capture or replace a frame to start tracking its method.
+
+Use `:UnwindLocation [frame]` or `g?` to inspect the recorded location. A `!` suffix marks a recorded line that needs review. For an edited or ambiguous method, or a move to another file, put the source cursor at the intended line and column and run `:UnwindReplace [frame]`, or select the row in the sidebar and press `e`. Frame numbers refer to the visible trace and default to the active frame. Replacement keeps the annotation and original recorded location and captures the new checkout. A refactor into another module follows the same workflow.
+
+Git supplies the current SHA and branch once per repository per checkout check. Source discrepancies use the current file or loaded edits. Saved comparisons use the recorded snapshots alone.
 
 With a trace active, run `:checkhealth unwind` to see whether Neovim can load its language parsers. For a Java and Ruby trace, run `:TSInstall java ruby` if you use `nvim-treesitter`, then rerun the export once installation finishes. Full export uses context excerpts when a method can't be extracted.
 
@@ -108,6 +130,7 @@ With a trace active, run `:checkhealth unwind` to see whether Neovim can load it
 | Command | Default global key | Action |
 | --- | --- | --- |
 | `:UnwindMenu` | `<leader>w` | Open or close the session manager. |
+| `:UnwindCompare` | | Compare two saved traces from the current project. |
 | `:UnwindClipboard` | `<leader>c` | Import the `+` register into a new session. |
 | `:Unwind [file]` | | Import a file, or open the paste window without an argument. |
 | `:UnwindFile {file}` | | Import a stacktrace file. |
@@ -121,10 +144,13 @@ With a trace active, run `:checkhealth unwind` to see whether Neovim can load it
 | `:UnwindNextFile` / `:UnwindPrevFile` | `]f` / `[f` | Cycle through distinct files. |
 | `:UnwindSearch` / `:UnwindFind` | | Search for a frame. |
 | `:UnwindAnnotate` | | Add or edit a note for the active frame. |
-| `:UnwindRefresh` | | Recheck file availability while preserving staged edits. |
+| `:UnwindRefresh` | | Recheck file availability and Git checkout information while preserving staged edits. |
 | `:UnwindToggleFilter` | | Toggle vendor and external frame filtering. |
 | `:UnwindQuickfix` | | Open the current trace in quickfix. |
 | `:UnwindExport [full\|compact]` | | Generate a Markdown investigation buffer with full source by default. |
+| `:UnwindLocation [frame]` | | Show the recorded checkout and source discrepancies. |
+| `:UnwindReplace [frame]` | | Replace a frame with the current source cursor location. |
+| `:UnwindRuntimeRevision [sha]` | | Set or clear the trace runtime commit. |
 | `:UnwindRubyInfo` | | Show Ruby environment diagnostics. |
 | `:UnwindClear` | | Clear the active session and source decorations. |
 

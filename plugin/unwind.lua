@@ -37,6 +37,10 @@ vim.api.nvim_create_user_command("UnwindMenu", function()
   end)
 end, { desc = "Toggle persistent session manager" })
 
+vim.api.nvim_create_user_command("UnwindCompare", function()
+  require("unwind").compare_saved_traces()
+end, { desc = "Compare two saved traces in the current project" })
+
 vim.api.nvim_create_user_command("UnwindAdd", function(opts)
   local arg = opts.args and vim.trim(opts.args) or ""
   local num = tonumber(arg)
@@ -65,7 +69,29 @@ end, { desc = "Open unwind buffer in current window" })
 
 vim.api.nvim_create_user_command("UnwindRefresh", function()
   require("unwind").refresh_availability()
-end, { desc = "Refresh stack frame file availability" })
+end, { desc = "Refresh source availability and Git checkout information" })
+
+local function frame_index(args, action)
+  if args == "" then
+    action()
+  elseif args:match("^%d+$") then
+    action(tonumber(args))
+  else
+    vim.notify("Unwind: Enter a frame number from the visible trace.", vim.log.levels.WARN)
+  end
+end
+
+vim.api.nvim_create_user_command("UnwindLocation", function(opts)
+  frame_index(opts.args, require("unwind").show_location)
+end, { nargs = "?", desc = "Show frame checkout and source discrepancies" })
+
+vim.api.nvim_create_user_command("UnwindReplace", function(opts)
+  frame_index(opts.args, require("unwind").replace_location)
+end, { nargs = "?", desc = "Replace a frame with the current source location" })
+
+vim.api.nvim_create_user_command("UnwindRuntimeRevision", function(opts)
+  require("unwind").set_runtime_revision(opts.args)
+end, { nargs = "?", desc = "Set or clear the trace runtime commit SHA" })
 
 vim.api.nvim_create_user_command("UnwindSearch", function(opts)
   require("unwind").search()

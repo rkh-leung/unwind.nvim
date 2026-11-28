@@ -1,6 +1,8 @@
 ---@module "unwind.persistence"
 --- Atomic state persistence and serialization for saved Unwind sessions (Disk schema v1).
 
+local git = require("unwind.git")
+local path_util = require("unwind.path")
 local M = {}
 
 local next_frame_uid = 0
@@ -27,7 +29,7 @@ end
 
 --- Serializes a session for disk persistence
 --- Persists ONLY stable debugging facts:
----   id, name, filter_enabled, created_at, updated_at,
+---   id, name, note, filter_enabled, created_at, updated_at,
 ---   frames (path, file, line, col, method, origin, raw_line)
 --- Does NOT persist:
 ---   resolved_path, navigable, file existence/availability,
@@ -46,6 +48,11 @@ function M.serialize_session(session)
       method = f.method or "",
       origin = f.origin or "stacktrace",
       raw_line = f.raw_line or "",
+      checkout = f.checkout,
+      checkout_pending = f.checkout_pending,
+      source_anchor = f.source_anchor,
+      method_anchor = f.method_anchor,
+      original_location = f.original_location,
     }
     if f.external ~= nil then
       serialized_f.external = f.external
@@ -65,11 +72,62 @@ function M.serialize_session(session)
   return {
     id = session.id,
     name = session.name or "Untitled",
+    note = session.note,
+    primary_repo = session.primary_repo,
+    checkout_revisions = session.checkout_revisions,
+    runtime_sha = session.runtime_sha,
     filter_enabled = session.filter_enabled or false,
     created_at = session.created_at or os.time(),
     updated_at = session.updated_at or os.time(),
     frames = frames,
   }
+end
+
+local function validate_revision(value)
+  local sha = type(value) == "table" and git.sha(value.sha)
+  if not sha then return nil end
+  local branch = type(value.branch) == "string" and value.branch ~= "" and value.branch or nil
+  return { sha = sha, branch = branch }
+end
+
+local function absolute_path(value)
+  return type(value) == "string" and not value:find("\0", 1, true) and path_util.is_absolute(value)
+end
+
+local function validate_checkout(value)
+  if type(value) ~= "table" then return nil end
+  local checkout = { unsaved = value.unsaved == true or nil, outdated = value.outdated == true or nil }
+  if type(value.dirty) == "boolean" then checkout.dirty = value.dirty end
+  if absolute_path(value.repo) and type(value.path) == "string" and value.path ~= ""
+    and not path_util.is_absolute(value.path) and not value.path:find("[%z\\]")
+    and not ("/" .. value.path .. "/"):find("/../", 1, true)
+  then
+    checkout.repo = value.repo
+    checkout.path = value.path
+    checkout.override = validate_revision(value.override)
+  end
+  return next(checkout) and checkout or nil
+end
+
+local function validate_method_anchor(value)
+  if type(value) ~= "table" or type(value.name) ~= "string" or value.name == ""
+    or type(value.path) ~= "string" or not path_util.is_absolute(value.path)
+    or type(value.digest) ~= "string" or #value.digest ~= 64 or not git.sha(value.digest)
+    or type(value.offset) ~= "number" or value.offset < 0 or value.offset % 1 ~= 0
+  then
+    return nil
+  end
+  return { path = value.path, name = value.name, digest = value.digest:lower(), offset = value.offset }
+end
+
+local function validate_original(value)
+  if type(value) ~= "table" or type(value.path) ~= "string" or value.path == ""
+    or type(value.line) ~= "number" or value.line < 1 or value.line % 1 ~= 0
+  then
+    return nil
+  end
+  local col = type(value.col) == "number" and value.col >= 1 and value.col % 1 == 0 and value.col or 1
+  return { path = value.path, line = value.line, col = col, checkout = validate_checkout(value.checkout) }
 end
 
 --- Track paths with corrupt or unreadable persisted state to prevent accidental overwrite
@@ -152,6 +210,11 @@ local function validate_frame(f)
     source_kind = type(f.source_kind) == "string" and f.source_kind or nil,
     resolution = type(f.resolution) == "string" and f.resolution or nil,
     note = note,
+    checkout = validate_checkout(f.checkout),
+    checkout_pending = f.checkout_pending == true or nil,
+    source_anchor = type(f.source_anchor) == "string" and #f.source_anchor == 64 and git.sha(f.source_anchor) or nil,
+    method_anchor = validate_method_anchor(f.method_anchor),
+    original_location = validate_original(f.original_location),
   }
 end
 
@@ -250,9 +313,23 @@ function M.load(root)
     local ok_enc, encoded = pcall(vim.json.encode, s_data)
     local persisted_size = (ok_enc and encoded) and #encoded or nil
 
+    local note = s_data.note
+    if type(note) ~= "string" or vim.trim(note) == "" then
+      note = nil
+    end
+    local checkout_revisions = {}
+    if type(s_data.checkout_revisions) == "table" then
+      for repo, value in pairs(s_data.checkout_revisions) do
+        if absolute_path(repo) then checkout_revisions[repo] = validate_revision(value) end
+      end
+    end
     table.insert(sessions_list, {
       id = (type(s_data.id) == "string" and s_data.id ~= "") and s_data.id or ("sess_" .. os.time() .. "_" .. #sessions_list),
       name = vim.trim(s_data.name),
+      note = note,
+      primary_repo = checkout_revisions[s_data.primary_repo] and s_data.primary_repo or nil,
+      checkout_revisions = next(checkout_revisions) and checkout_revisions or nil,
+      runtime_sha = git.sha(s_data.runtime_sha),
       transient = false,
       saved = true,
       root = norm_root,
