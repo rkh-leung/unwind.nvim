@@ -17,7 +17,12 @@ The [contributor guide](doc/breakdown.md) walks through running a clean checkout
    ./scripts/test.sh
    ```
 
-   CI uses the latest upstream stable release of Neovim. Run the same script with stable Neovim on your `PATH` for local macOS checks.
+   On Windows PowerShell, run:
+   ```powershell
+   .\scripts\test.ps1
+   ```
+
+   CI uses the latest upstream stable release of Neovim on Linux only. Run the same script with stable Neovim on your `PATH` for local macOS and Windows checks.
 
 3. Run benchmarks:
    ```bash
