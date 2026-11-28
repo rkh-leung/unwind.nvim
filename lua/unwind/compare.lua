@@ -12,9 +12,10 @@ local function location_key(file, line, origin)
   return table.concat({ path_util.comparison_key(file), line, origin }, "\0")
 end
 
-local function describe_frames(session)
+local function describe_frames(session, checkpoint)
   local frames, occurrences = {}, {}
   for index, frame in ipairs(session.raw_frames or {}) do
+    if checkpoint and index % 128 == 0 then checkpoint() end
     local capture = frame.checkout
     local file = capture and capture.repo and (capture.repo .. "/" .. capture.path)
       or (frame.file and frame.file ~= "" and frame.file or frame.path)
@@ -62,12 +63,13 @@ local function matcher(baseline, comparison)
   end
 
   local function matches(left, right)
+    if left.key ~= right.key then return false end
     if left.method and right.method and left.method ~= right.method then return false end
     if left.col and right.col and left.col ~= right.col then return false end
     local left_repo = left.capture and left.capture.repo
     local right_repo = right.capture and right.capture.repo
     if left_repo and right_repo and left_repo ~= right_repo then return false end
-    return left.key == right.key
+    return true
   end
   return matches, left_candidates, right_candidates
 end
@@ -118,7 +120,7 @@ local function align_runs(left, right, left_positions, right_positions, matches)
   return pairs
 end
 
-local function align(left, right, matches, left_candidates, right_candidates)
+local function align(left, right, matches, left_candidates, right_candidates, checkpoint)
   -- Skip frames with no possible match while keeping their positions for the report.
   local left_positions, right_positions, right_by_key = {}, {}, {}
   local unique = true
@@ -146,7 +148,7 @@ local function align(left, right, matches, left_candidates, right_candidates)
   if grouped then return grouped end
   local pairs = alignment.align(#left_positions, #right_positions, function(a, b)
     return matches(left[left_positions[a]], right[right_positions[b]])
-  end)
+  end, checkpoint)
   for _, pair in ipairs(pairs) do
     pair[1], pair[2] = left_positions[pair[1]], right_positions[pair[2]]
   end
@@ -242,15 +244,18 @@ local function render_row(lines, row, root)
   append(row.right, "C", row.left and " " or symbols[row.kind])
 end
 
-function M.build(baseline, comparison)
-  local left, right = describe_frames(baseline), describe_frames(comparison)
+function M.build(baseline, comparison, checkpoint)
+  local left, right = describe_frames(baseline, checkpoint), describe_frames(comparison, checkpoint)
+  if checkpoint then checkpoint() end
   local matches, left_candidates, right_candidates = matcher(left, right)
   local function make_alignment(a, b)
-    return align(a, b, matches, left_candidates, right_candidates)
+    return align(a, b, matches, left_candidates, right_candidates, checkpoint)
   end
   local pairs = make_alignment(left, right)
+  if checkpoint then checkpoint() end
   local rows, stats = collect_rows(left, right, pairs)
   local imported = imported_divergence(left, right, pairs, make_alignment)
+  if checkpoint then checkpoint() end
   local lines = {
     "Saved trace comparison",
     "",
@@ -260,6 +265,20 @@ function M.build(baseline, comparison)
     string.format("Aligned %d  ·  Removed %d  ·  Added %d  ·  Source changed %d  ·  Checkout only %d",
       stats.matched, stats.removed, stats.added, stats.source, stats.checkout),
   }
+  local function provenance(session)
+    local checkout = (session.checkout_revisions or {})[session.primary_repo]
+    return vim.fn.strtrans(revisions.describe(checkout)), session.runtime_sha or "unknown"
+  end
+  local baseline_checkout, baseline_runtime = provenance(baseline)
+  local comparison_checkout, comparison_runtime = provenance(comparison)
+  vim.list_extend(lines, {
+    "",
+    "Recorded primary checkout (B / C)  " .. baseline_checkout .. " / " .. comparison_checkout,
+    "Recorded runtime revision (B / C)  " .. baseline_runtime .. " / " .. comparison_runtime,
+  })
+  if baseline_checkout ~= comparison_checkout or baseline_runtime ~= comparison_runtime then
+    table.insert(lines, "Recorded session provenance differs.")
+  end
   local imported_label = "none"
   if imported then
     imported_label = string.format("%s / %s",
@@ -285,6 +304,7 @@ function M.build(baseline, comparison)
 
   local has_remaining, last = false, context_end
   for index = context_end + 1, #rows do
+    if checkpoint and index % 128 == 0 then checkpoint() end
     if rows[index].kind ~= "matched" then
       if not has_remaining then
         vim.list_extend(lines, { "", "Remaining differences" })
@@ -300,22 +320,14 @@ function M.build(baseline, comparison)
 end
 
 function M.open(baseline, comparison)
-  local lines = M.build(baseline, comparison)
   local buf = vim.api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "wipe"
   vim.bo[buf].buftype = "nofile"
   vim.bo[buf].filetype = "unwindcompare"
   vim.api.nvim_buf_set_name(buf, "unwind://compare/" .. buf)
-  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "Comparing saved traces…" })
   vim.bo[buf].modifiable = false
   vim.bo[buf].readonly = true
-  local ns = vim.api.nvim_create_namespace("unwind_compare")
-  local marks = { ["+"] = "DiffAdd", ["-"] = "DiffDelete", ["~"] = "DiffChange" }
-  for index, line in ipairs(lines) do
-    local group = marks[line:match("^  ([+~-])")]
-    if index == 1 or line == "First difference" or line == "Remaining differences" then group = "Title" end
-    if group then vim.api.nvim_buf_add_highlight(buf, ns, group, index - 1, 0, -1) end
-  end
   vim.keymap.set("n", "q", "<Cmd>close<CR>", { buffer = buf, desc = "Close trace comparison" })
   local ok, win = pcall(vim.api.nvim_open_win, buf, true, { split = "below", win = -1 })
   if not ok then
@@ -326,6 +338,43 @@ function M.open(baseline, comparison)
   vim.wo[win].wrap = true
   vim.wo[win].linebreak = true
   vim.wo[win].winbar = " Unwind comparison %= q close "
+
+  local uv = vim.uv or vim.loop
+  local deadline
+  local function checkpoint()
+    if uv.hrtime() >= deadline then coroutine.yield() end
+  end
+  local worker = coroutine.create(function()
+    return M.build(baseline, comparison, checkpoint)
+  end)
+  local function advance()
+    if not vim.api.nvim_buf_is_valid(buf) then return end
+    deadline = uv.hrtime() + 8 * 1000 * 1000
+    local built, lines = coroutine.resume(worker)
+    if built and coroutine.status(worker) ~= "dead" then
+      vim.defer_fn(advance, 1)
+      return
+    end
+    if not built then
+      vim.notify("Unwind: Could not compare saved traces: " .. tostring(lines), vim.log.levels.ERROR)
+      lines = { "Could not compare saved traces." }
+    end
+    vim.bo[buf].readonly = false
+    vim.bo[buf].modifiable = true
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    vim.bo[buf].modified = false
+    vim.bo[buf].modifiable = false
+    vim.bo[buf].readonly = true
+
+    local ns = vim.api.nvim_create_namespace("unwind_compare")
+    local marks = { ["+"] = "DiffAdd", ["-"] = "DiffDelete", ["~"] = "DiffChange" }
+    for index, line in ipairs(lines) do
+      local group = marks[line:match("^  ([+~-])")]
+      if index == 1 or line == "First difference" or line == "Remaining differences" then group = "Title" end
+      if group then vim.api.nvim_buf_add_highlight(buf, ns, group, index - 1, 0, -1) end
+    end
+  end
+  advance()
   return buf
 end
 

@@ -4,6 +4,10 @@ All notable changes to `unwind.nvim` are documented in this file.
 
 ## [Unreleased]
 
+- Reject invalid saved coordinates and stale concurrent saves. Recover older zero coordinates and duplicate session names or IDs when loading.
+- Keep picker actions tied to the selected frame after reorders. Recheck source when building quickfix and preserve independent same-line method blocks in full exports.
+- Keep comparisons responsive during long alignments, show both sessions' recorded runtime and primary checkout, and cancel pending work when the report closes.
+
 - Compare two saved traces with `:UnwindCompare` or the session manager. The read-only report preserves repeated frames, labels manual steps, and shows ordered differences, source and checkout telemetry, and the first imported-frame sequence difference.
 - Save multiline session notes and include them in full and compact Markdown exports. Full export includes all committed frames and explains missing or stale source inline.
 - Preview verified line shifts for unchanged methods in the same file. Sync the trace to save the new coordinates and preserve the first recorded location.
@@ -20,7 +24,7 @@ All notable changes to `unwind.nvim` are documented in this file.
   - `hooks.list()` and `hooks.clear_all()` for inspection and test isolation.
 - **Async Parsing (`unwind.async.parser`)**:
   - Spawns background worker process (`lua/unwind/parser_worker.lua`) via `unwind.parse_async(text, cb)`.
-  - Ingests large stacktraces without blocking the Neovim editor UI thread.
+  - Returns parsed frames for Lua integrations. Interactive import commands parse in-process.
   - Automatic cancellation of previous in-flight jobs and explicit `unwind.cancel_parse_async(handle)` API.
   - Added microbenchmark measuring async parsing round-trip latency (~16.8 ms).
 - **Config Validator (`unwind.config.validator`)**:

@@ -762,6 +762,28 @@ do
   vim.api.nvim_buf_delete(buf, { force = true })
 end
 
+print("--> Full export links same-line methods independently and attributes warnings to the right frame")
+do
+  local path = test_root .. "/same-line.lua"
+  assert_eq(vim.fn.writefile({
+    "local function first() return 1 end; local function second() return 2 end",
+  }, path), 0)
+  local first = { file = path, line = 1, col = 16, method = "first" }
+  local second = { file = path, line = 1, col = 52, method = "second" }
+  local mismatched = { file = path, line = 1, col = 18, method = "unrelated" }
+  for _, frames in ipairs({ { first, second, mismatched }, { mismatched, second, first } }) do
+    local report = export.build(sessions.create({ root = test_root, frames = frames }))
+    local methods = report.manifest.extracted_methods
+    assert_eq(#methods, 2)
+    assert_eq(methods[1].code, "local function first() return 1 end")
+    assert_eq(methods[2].code, "local function second() return 2 end")
+    assert_eq(#report.warnings, 1)
+    local warning_frame = frames[1] == mismatched and 1 or 3
+    assert_true(report.warnings[1]:find("Frame " .. warning_frame, 1, true))
+    assert_true(report.warnings[1]:find("unrelated", 1, true))
+  end
+end
+
 isolated.cleanup()
 test_env.cleanup_all()
 

@@ -68,7 +68,7 @@ end
 
 -- Find a point where the forward and reverse edit paths overlap. Indices
 -- inside the search are counts from each end of the range.
-local function split(first, last, other_first, other_last, matches)
+local function split(first, last, other_first, other_last, matches, checkpoint)
   local width, height = last - first + 1, other_last - other_first + 1
   local delta = width - height
   local odd = delta % 2 ~= 0
@@ -84,6 +84,7 @@ local function split(first, last, other_first, other_last, matches)
   end
 
   for d = 0, math.ceil((width + height) / 2) do
+    if checkpoint then checkpoint() end
     for k = -d, d, 2 do
       local x = step(forward, k, d)
       local y = x - k
@@ -122,7 +123,7 @@ end
 
 --- Return ordered pairs of matching indices. The search keeps two frontiers
 --- per split instead of storing a matrix or a history of every edit.
-function M.align(count, other_count, matches)
+function M.align(count, other_count, matches, checkpoint)
   local pairs = {}
   local function visit(first, last, other_first, other_last)
     while first <= last and other_first <= other_last and matches(first, other_first) do
@@ -139,7 +140,7 @@ function M.align(count, other_count, matches)
     last, other_last = last - suffix, other_last - suffix
 
     if first <= last and other_first <= other_last then
-      local x, y = split(first, last, other_first, other_last, matches)
+      local x, y = split(first, last, other_first, other_last, matches, checkpoint)
       if x and (x > first or y > other_first) and (x <= last or y <= other_last) then
         visit(first, x - 1, other_first, y - 1)
         visit(x, last, y, other_last)

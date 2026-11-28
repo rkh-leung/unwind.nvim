@@ -28,6 +28,95 @@ When comparing revisions, run the same harness and fixtures on the same machine 
 
 [Core benchmark harness](../bench/benchmark.lua) and [feature benchmark harness](../bench/features.lua).
 
+## Baseline after the pre-feature fixes
+
+Measured on 28 November 2026 in the working tree based on `656747d`, on macOS arm64 with Neovim 0.12.6 and LuaJIT 2.1.1792588164. Both suites ran twice in sequence. Ranges show the results from those two runs.
+
+| Workload | Samples per run | Median (ms) | Reported p95 (ms) |
+| --- | ---: | ---: | ---: |
+| Parse a 2 MiB mixed log | 10 | 30.3–36.8 | 32.5–38.9 |
+| Write three sessions of 1,000 frames each | 20 | 4.77 | 5.41–5.44 |
+| Render 1,000 sidebar rows with changed labels | 20 | 2.62–2.65 | 2.69–2.77 |
+| Reorder one frame in a 200-frame trace | 20 | 0.12–0.16 | 0.17–0.26 |
+| Edit and persist a note in a project with two 1,000-frame sessions | 20 | 2.95–3.27 | 3.20–3.56 |
+| Import and open a trace with 120 tracked sources | 9 | 130.6–132.0 | 136.3–140.8 |
+| Write one source and update the 120-frame sidebar | 9 | 4.93–5.51 | 5.70–6.28 |
+| Run full export with checkout telemetry for 120 files | 9 | 128.6–135.8 | 135.0–140.0 |
+| Build a 4,000-frame interleaved comparison | 9 | 408.2–411.2 | 467.0–471.3 |
+| Open and complete the 4,000-frame interleaved report | 5 | 414.5–420.9 | 419.2–424.7 |
+| Load saved snapshots and open the 120-frame comparison | 9 | 3.37–3.40 | 3.90–4.09 |
+
+The saved-session write includes validation, a project lock, a read and snapshot check, and a temporary-file replacement. The reorder measurement uses one successful move per sample, verifies the new order, and uses a real source file. The previous reorder row timed two moves against a missing source fixture.
+
+The interleaved report benchmark checks that a timer runs while alignment is still in progress and checks the final alignment counts. In a separate single run at 20,000 interleaved frames, the split opened in 8.4 ms and the exact report finished in 5.72 s. A 5 ms timer recorded a 9.0 ms p95 gap and a 17.6 ms maximum observed gap while the report ran. These headless timings describe one fixture. Closing the report cancels pending work.
+
+## Phase profile and editor-loop latency
+
+Measured on macOS arm64 with Neovim 0.12.6 on the working tree based on `656747d`. The instrumented profile wrapped the existing 120-source, two-repository fixture at the Lua function boundaries. Each column is the median across nine completed samples after warm-up. Child phases are included in their callers' timings, so the rows are not additive. Repository polling, file reads, language detection, Tree-sitter parsing, projection rebuild, and rendering were observed separately.
+
+| Command and phase | Before (ms) | After (ms) |
+| --- | ---: | ---: |
+| Import end to end | 89.30 | 46.50 |
+| Import trace parsing and path resolution | 2.69 | 1.01 |
+| Import capture, including checkout waits when synchronous | 42.60 | 18.42 |
+| Import activation, including freshness review and navigation | 43.46 | 2.42 |
+| Import initial source jump | 0.45 | 0.45 |
+| Refresh end to end | 48.12 | 43.73 |
+| Refresh projection rebuild | 2.12 | 2.28 |
+| Refresh provenance and source review | 44.81 | 18.66 |
+| Full export end to end | 98.85 | 76.80 |
+| Full export provenance and source checks | 34.32 | 21.63 |
+| Full export source extraction | 44.33 | 31.64 |
+| Full export reads and loaded-buffer lookups within extraction | 21.88 | 8.18 |
+
+Import issued four Git queries before the change and two after. The synchronous Git waits previously accounted for 44.22 ms in import, 23.99 ms in refresh, and 21.99 ms in full export. In the updated command paths, the Git prefetch phase took 23.63, 22.64, and 21.94 ms respectively from dispatch to callback, while permitting other loop work. Reusing the captured method index during activation brought the number of Tree-sitter parses from 241 to 121. Export used one loaded-buffer index per extraction context, reducing realpath calls from 841 to 249. The refreshed fixture already had saved provenance, so it did not take a pending-capture persistence path.
+
+A separate seven-sample trace with 1,000 frames and 20 unresolved Ruby paths spent a median 102.77 ms in the synchronous Ruby subprocess out of 120.04 ms total. The interactive refresh now runs that probe by callback. The synchronous Lua entry point remains available for callers that need the result before returning.
+
+### Command-loop benchmark
+
+The ordinary benchmark ran both suites twice in sequence after the changes. These numbers are separate from the instrumented phase run. The observation helper times the command until dispatch returns, then samples a scheduled callback at a requested 5 ms interval through completion. The largest-gap p95 is the p95 across each run's per-command maximum observed gaps. It includes the final gap through completion and is a headless indicator of loop responsiveness.
+
+| Command | Samples per run | Completion median (ms) | Dispatch median (ms) | Largest gap p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Import and open 120 tracked sources | 9 | 51.78–52.69 | 1.54–1.61 | 30.14–31.24 |
+| Refresh a saved trace of 120 tracked sources | 9 | 50.70–51.00 | 0.25–0.26 | 29.97–30.58 |
+| Full Markdown export of 120 tracked sources | 9 | 91.25–91.59 | 0.24–0.26 | 20.52–20.99 |
+| Refresh 1,000 frames with 20 unresolved Ruby paths | 7 | 107.23–108.50 | 0.37–0.41 | 5.68–6.22 |
+
+An intermediate export run with asynchronous Git and indexed source lookup, but before sliced report construction, still had a 76.20 ms p95 largest gap. Local source review and final application account for the remaining import and refresh pauses. For export, a single expensive file read or parse, scratch cleanup, and final buffer population can run past a checkpoint. These fixtures measure mostly small source files and warm filesystem caches. They do not measure terminal paint, real input latency, or slow network mounts.
+
+## Final source review and session application
+
+The follow-up profile used the same 120-source, two-repository fixture on macOS arm64 with Neovim 0.12.6. Each profile used nine samples after warm-up. Phases include their nested calls. Prepared-phase wall time also includes time between coroutine slices.
+
+| Phase | Before median (ms) | After median (ms) |
+| --- | ---: | ---: |
+| Imported session capture and frame preparation | 18.85 | 20.49 |
+| Import activation and initial navigation | 2.28 | 2.61 |
+| Refresh provenance and source-review sweep | 17.48 | 18.55 |
+| Refresh preparation, including path resolution | — | 19.60 |
+| Refresh live publish, projection rebuild, and redraw | — | 1.81 |
+
+Before slicing, the capture and review phases ran in one editor turn. Method capture and method verification accounted for 10.80 ms and 12.44 ms respectively. Language detection alone took roughly 8 ms in each command. Reads took about 2 ms and realpath calls about 4–5 ms. Rendering the trace took less than 0.5 ms. This points to slicing source work while keeping the live update together. The revised command also shares a file's stat result between the availability check and method size check. It checks observed source snapshots again before publishing.
+
+Two ordinary benchmark runs after the changes used a requested 5 ms sampling interval. The p95 below is across per-command maximum observed loop gaps.
+
+| Command | Completion median before (ms) | Completion median after (ms) | Loop-gap p95 before (ms) | Loop-gap p95 after (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Import and open 120 tracked sources | 51.78–52.69 | 53.94–55.26 | 30.14–31.24 | 16.17–16.42 |
+| Refresh 120 tracked sources | 50.70–51.00 | 44.88–51.87 | 29.97–30.58 | 16.99–17.07 |
+
+A separate headless scale probe used 500 distinct, small Lua files and five samples per workload. Import and ordinary refresh used a single Git repository. The pending-capture workload opened a saved trace, created its previously missing files, then refreshed and persisted the new provenance.
+
+| Scale workload | Completion median (ms) | Loop-gap p95 (ms) |
+| --- | ---: | ---: |
+| Import 500 tracked sources | 123.45 | 16.22 |
+| Refresh 500 captured sources | 116.61 | 15.84 |
+| Refresh and persist 500 newly resolved sources | 139.76 | 21.35 |
+
+The gain is in time available to the editor. Import took a few milliseconds longer to finish in the ordinary runs while its longest sampled pauses fell by roughly half. The larger pending-capture case includes synchronous persistence and redraw. A single file read, parser call, or newly discovered Git repository can exceed the review checkpoint deadline. These fixtures use local storage, small source files, and a headless UI.
+
 ## Verified line shifts
 
 Measured on macOS arm64 with Neovim 0.12.6 and LuaJIT, with nine samples per row in a saved trace of 120 sources across two repositories.

@@ -20,7 +20,7 @@ local M = {}
 ---@param session table
 ---@param config table
 ---@param root string
-function M.ensure_frames_resolved(session, config, root, force)
+function M.ensure_frames_resolved(session, config, root, force, checkpoint)
   if not session or not session.raw_frames then
     return
   end
@@ -50,6 +50,7 @@ function M.ensure_frames_resolved(session, config, root, force)
   }
 
   for _, f in ipairs(session.raw_frames) do
+    if checkpoint then checkpoint() end
     if force or not f.resolved_path then
       local orig_path = f.path or f.file
       local display, resolved, navigable, metadata = parser.resolve_and_normalize_path(orig_path, norm_opts)
@@ -156,26 +157,6 @@ function M.reapply_filter(session, config)
   get_sidebar().render(session)
 end
 
-local function same_session(a, b)
-  if a == b then
-    return true
-  end
-
-  local a_id = a.id
-  local b_id = b.id
-
-  if a_id ~= nil and a_id ~= "" and b_id ~= nil and b_id ~= "" then
-    return a_id == b_id
-  end
-
-  -- Legacy compatibility only when IDs are unavailable
-  if (a_id == nil or a_id == "") and (b_id == nil or b_id == "") then
-    return a.name ~= nil and a.name ~= "" and a.name == b.name
-  end
-
-  return false
-end
-
 --- Toggle vendor / library filtering for active session
 ---@param session table
 ---@param saved_sessions table[]
@@ -186,27 +167,10 @@ function M.toggle_filter(session, saved_sessions, config)
     return
   end
 
-  local old_filter = session.filter_enabled
-  session.filter_enabled = not session.filter_enabled
-
-  if session.saved and saved_sessions then
-    -- Ensure session in saved_sessions list has updated filter_enabled if session table was a loaded copy
-    for _, s in ipairs(saved_sessions) do
-      if same_session(s, session) then
-        s.filter_enabled = session.filter_enabled
-      end
-    end
-    local ok = sessions.save(session.root, saved_sessions)
-    if not ok then
-      session.filter_enabled = old_filter
-      for _, s in ipairs(saved_sessions) do
-        if same_session(s, session) then
-          s.filter_enabled = old_filter
-        end
-      end
-      vim.notify("Unwind: Failed to persist filter toggle to disk.", vim.log.levels.ERROR)
-      return
-    end
+  local ok, err = sessions.set_filter(session, not session.filter_enabled, saved_sessions)
+  if not ok then
+    vim.notify("Unwind: Failed to persist filter toggle: " .. tostring(err), vim.log.levels.ERROR)
+    return
   end
 
   M.reapply_filter(session, config)
@@ -544,8 +508,8 @@ function M.annotate_frame_in_session(session, frame_idx_or_target, note_text, sa
 end
 
 --- Recheck persisted provenance after resolving the session's sources.
-function M.refresh_revisions(session, saved_sessions)
-  local ctx = git.context()
+function M.refresh_revisions(session, saved_sessions, ctx)
+  ctx = ctx or git.context()
   if not sessions.capture_resolved(session, saved_sessions, ctx) then
     vim.notify("Unwind: Failed to save newly resolved checkout information.", vim.log.levels.ERROR)
   end
@@ -603,21 +567,55 @@ function M.delete_frame_from_session(session, frame_idx, saved_sessions, config)
   end
 end
 
+-- A refresh plan may be prepared across editor turns. Copy frame tables so
+-- resolution and provenance leave the live projection and staged rows intact.
+function M.prepare_refresh(session, config, checkouts, work)
+  local raw_frames = {}
+  for index, frame in ipairs(session.raw_frames) do
+    if index % 128 == 0 then work.checkpoint() end
+    raw_frames[index] = vim.tbl_extend("force", {}, frame)
+  end
+  local draft = vim.tbl_extend("force", {}, session, { raw_frames = raw_frames })
+  M.ensure_frames_resolved(draft, config, draft.root, true, work.checkpoint)
+
+  local ctx = git.context(checkouts, work)
+  sessions.prepare_resolved(draft, ctx, work.checkpoint)
+  revisions.refresh(draft, ctx, work.checkpoint)
+  return draft
+end
+
+local refreshed_fields = { "file", "resolved_path", "navigable", "external", "source_kind", "resolution", "location_status" }
+
+local function apply_refresh(session, draft)
+  for index, frame in ipairs(session.raw_frames) do
+    local reviewed = draft.raw_frames[index]
+    for _, field in ipairs(refreshed_fields) do frame[field] = reviewed[field] end
+  end
+  session.checkout_changed = draft.checkout_changed
+  session.stale_locations = draft.stale_locations
+end
+
 --- Re-check availability of all unique files in active session, rerunning source resolution
 ---@param session table
 ---@param config table
-function M.refresh_availability(session, config, saved_sessions)
+function M.refresh_availability(session, config, saved_sessions, ruby_prepared, checkouts, draft)
   if not session then return end
   local root = session.root or vim.fs.normalize(vim.fn.getcwd())
 
-  local ok_ruby, ruby_resolver = pcall(require, "unwind.resolvers.ruby")
-  if ok_ruby and ruby_resolver and ruby_resolver.invalidate then
-    ruby_resolver.invalidate(root)
+  if not ruby_prepared then
+    local ok_ruby, ruby_resolver = pcall(require, "unwind.resolvers.ruby")
+    if ok_ruby and ruby_resolver.invalidate then ruby_resolver.invalidate(root) end
   end
 
   local active_frame = (session.frames or {})[session.active_index]
-  M.rebuild_derived(session, config, root, true)
-  M.refresh_revisions(session, saved_sessions)
+  if draft then apply_refresh(session, draft) end
+  M.rebuild_derived(session, config, root, not draft)
+  if not draft then
+    M.refresh_revisions(session, saved_sessions, checkouts and git.context(checkouts))
+  elseif not sessions.capture_resolved(session, saved_sessions, nil, draft) then
+    vim.notify("Unwind: Failed to save newly resolved checkout information.", vim.log.levels.ERROR)
+    revisions.refresh(session, git.context(checkouts))
+  end
   if #(session.frames or {}) == 0 then
     session.active_index = 0
     session.active_file_index = 0

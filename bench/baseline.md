@@ -1,7 +1,7 @@
 # unwind.nvim Performance Benchmark Baseline
 
 Environment:
-- Neovim: 0.9.5 (compatible with >= 0.10)
+- Neovim used for this historical run: 0.9.5
 - Lua: LuaJIT 2.1 (Lua 5.1 compatibility)
 - OS: Linux 6.8.0 x86_64
 - CPU: Intel(R) Xeon(R) Processor @ 2.30GHz

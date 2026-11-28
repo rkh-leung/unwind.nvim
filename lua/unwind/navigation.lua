@@ -41,9 +41,6 @@ function M.check_file_availability(file_path, root, path_mappings, resolution_op
   if path_util.is_file(target_path, norm_opts.stat_cache) then
     return true, target_path
   end
-  if path_util.is_file(file_path, norm_opts.stat_cache) then
-    return true, file_path
-  end
 
   return false, target_path
 end
@@ -104,9 +101,6 @@ function M.jump_to_frame(session, idx)
     if path_util.is_file(check_path) then
       is_avail = true
       resolved_path = check_path
-    elseif path_util.is_file(target_candidate) then
-      is_avail = true
-      resolved_path = target_candidate
     end
   end
 
@@ -319,10 +313,15 @@ function M.quickfix(session)
 
   local root = session.root or vim.fs.normalize(vim.fn.getcwd())
   local qf_items = {}
+  local ctx = git.context()
+  ctx.source_only = true
 
   for _, frame in ipairs(session.frames) do
     local file_entry = (frame.file_index and session.files) and session.files[frame.file_index] or nil
     local status = frame.location_status
+    if frame.checkout or frame.source_anchor then
+      status = revisions.check(session, frame, ctx)
+    end
     local navigable_path = (status and status.source_path)
       or (file_entry and file_entry.canonical_resolved)
       or frame.resolved_path

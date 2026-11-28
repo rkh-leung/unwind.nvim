@@ -4,7 +4,8 @@
 
 package.path = "./lua/?.lua;./lua/?/init.lua;" .. package.path
 
-local measure = dofile("bench/timing.lua").measure
+local timing = dofile("bench/timing.lua")
+local measure = timing.measure
 local function benchmark(name, iterations, fn, warmup_count, check)
   return measure(name, fn, { samples = iterations, warmup = warmup_count or 5, check = check })
 end
@@ -261,6 +262,23 @@ do
     assert(#session.frames == 1000 and session.frames[1].navigable == false)
   end))
 
+  local environment = require("unwind.resolvers.ruby.environment")
+  if environment.detect_ruby_executable(cwd, environment.discover_ruby_version(cwd).version) then
+    vim.cmd.runtime("plugin/unwind.lua")
+    measure("Ruby refresh command, 1000 frames through completion", function()
+      local interaction = timing.observe(vim.cmd.UnwindRefresh, function() return #session.frames == 1000 end)
+      return session, interaction
+    end, {
+      samples = 7,
+      warmup = 1,
+      prepare = function() session.frames = {} end,
+      check = function(result) assert(not result.frames[1].navigable) end,
+      observe = true,
+    })
+  else
+    print("Skipped interactive Ruby refresh benchmark: Ruby unavailable")
+  end
+
   unwind.clear()
 end
 
@@ -341,31 +359,28 @@ do
   end
 end
 
--- 14. Session frame reorder action (200 frames)
+-- 14. Reorder one location in a 200-frame session with a real source file.
 do
   local actions = require("unwind.session_actions")
-  local action_frames = {}
+  local source = "reorder.txt"
+  assert(vim.fn.writefile({ "source" }, cwd .. "/" .. source) == 0)
+  local frames = {}
   for i = 1, 200 do
-    table.insert(action_frames, {
-      file = "tests/fixtures/dummy.txt",
-      resolved_path = cwd .. "/tests/fixtures/dummy.txt",
-      line = 1,
-      col = 1,
-      method = "action_" .. i,
-      raw_line = "tests/fixtures/dummy.txt:1",
-    })
+    frames[i] = { file = source, line = 1, method = "action_" .. i }
   end
-  local session = sessions.create({
-    root = cwd,
-    transient = true,
-    frames = action_frames,
-  })
-  actions.rebuild_derived(session, { ignore_patterns = {} })
+  local session = sessions.create({ root = cwd, transient = true, frames = frames })
+  local config = { ignore_patterns = {} }
+  actions.rebuild_derived(session, config)
 
-  table.insert(results, benchmark("Session frame reorder action (200 frames)", 20, function()
-    actions.move_frame_in_session(session, 1, 2, nil, { ignore_patterns = {} })
-    actions.move_frame_in_session(session, 2, 1, nil, { ignore_patterns = {} })
-  end))
+  table.insert(results, measure("Reorder one frame in a 200-frame trace", function()
+    actions.move_frame_in_session(session, 1, 2, nil, config)
+    return session.frames[2]
+  end, {
+    prepare = function() return session.frames[1] end,
+    check = function(result, _, target)
+      assert(result == target and session.raw_frames[2] == target and session.files[1].available)
+    end,
+  }))
 end
 
 -- 15. Async parsing latency

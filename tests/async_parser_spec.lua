@@ -61,4 +61,28 @@ assert_true(cancelled, "Job must report as cancelled")
 local cancel_empty = async_parser.cancel()
 assert_true(not cancel_empty, "M.cancel() when no active job must return false")
 
+print("--> Worker runs from an installation path with spaces")
+local environment = require("tests.helpers.environment")
+local root = environment.create_temp_dir("worker_install_") .. "/plugin with spaces"
+vim.fn.mkdir(root .. "/lua/unwind", "p")
+assert(uv.fs_copyfile(worker_file, root .. "/lua/unwind/parser_worker.lua"))
+assert(uv.fs_copyfile(vim.api.nvim_get_runtime_file("lua/unwind/parser.lua", false)[1], root .. "/lua/unwind/parser.lua"))
+assert(uv.fs_copyfile(vim.api.nvim_get_runtime_file("lua/unwind/path.lua", false)[1], root .. "/lua/unwind/path.lua"))
+local parser = require("unwind.parser")
+local original_parse = parser.parse
+local fallback = false
+parser.parse = function(...)
+  fallback = true
+  return original_parse(...)
+end
+vim.opt.runtimepath:prepend(root)
+package.loaded["unwind.async.parser"] = nil
+local spaced_worker = require("unwind.async.parser")
+local frames
+assert(spaced_worker.parse_async(trace, function(result) frames = result end))
+assert(vim.wait(5000, function() return frames ~= nil end))
+assert(#frames == 1 and not fallback, "the child process should return the frames")
+parser.parse = original_parse
+environment.cleanup_all()
+
 print("All async parser spec tests PASSED successfully!")

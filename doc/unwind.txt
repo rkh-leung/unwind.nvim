@@ -29,7 +29,11 @@ Open |:UnwindMenu| or press `<leader>w` to create or open a session. Use
 `<CR>` to activate a row, `r` to rename a saved session, `d` to delete it,
 and `q` or `<Esc>` to close the menu. Select "Save current session..." or
 press `s` in the trace view to name and save a session. Saved sessions
-persist as JSON under stdpath("state")/unwind/, keyed by project root.
+persist as JSON under stdpath("state")/unwind/, keyed by project root. If
+another Neovim instance changes the project file, Unwind refuses a stale
+save. Preserve unsaved work and reopen Neovim to load the current sessions.
+Recovered legacy zero coordinates become 1. Duplicate names and IDs receive
+unique suffixes and are written on the next successful save.
 Use |:UnwindCompare| to compare two saved sessions from the project.
 
 ==============================================================================
@@ -73,7 +77,8 @@ the session root. Mappings are tried longest prefix first.
 
 Set filter_out_of_project to true to start imports with external frames
 hidden. ignore_patterns accepts path substrings and Lua patterns. max_frames
-has a supported upper bound of 20000. add_position can be "after_active",
+has a supported upper bound of 20000. export.fallback_context_lines is the
+total number of lines in a fallback excerpt. add_position can be "after_active",
 "before_active", or "end".
 
 picker accepts "auto", "fzf-lua", "telescope", "snacks", "mini.pick", "select",
@@ -116,7 +121,9 @@ buffer shortcuts are available independently of the global maps.
     sequence summary skips manual steps. An aligned coordinate can carry
     a source discrepancy or a checkout change. Different coordinates
     appear as additions and removals.
-    Press q to close the split. Staged edits and saved sessions are preserved.
+    The header includes both recorded primary checkouts and runtime revisions.
+    Press q to close the split or cancel a running comparison. Staged edits
+    and saved sessions are preserved.
 
 :UnwindAdd [index]                   *:UnwindAdd*
 :UnwindAddBefore                     *:UnwindAddBefore*
@@ -144,7 +151,9 @@ buffer shortcuts are available independently of the global maps.
 
 :UnwindRefresh                       *:UnwindRefresh*
     Recheck file availability, path resolution, and Git checkout information.
-    Staged text is preserved.
+    Git and Ruby probes and larger source reviews can run in the background.
+    The trace updates together when the review completes. Staged text is
+    preserved. If reviewed sources change, run the refresh again.
 
 :UnwindLocation [frame]              *:UnwindLocation*
     Show the recorded location, checkout, runtime revision, and any
@@ -167,7 +176,8 @@ buffer shortcuts are available independently of the global maps.
 :UnwindQuickfix                      *:UnwindQuickfix*
     Open the current frame list in quickfix.
     Verified line shifts use their current coordinates. Locations that require
-    source review appear as invalid [STALE] entries.
+    source review appear as invalid [STALE] entries. The command rechecks
+    source fingerprints each time it builds a list.
 
 :UnwindExport [full|compact]         *:UnwindExport*
     Export the session to a Markdown scratch buffer. Full mode is the default.
@@ -180,6 +190,8 @@ buffer shortcuts are available independently of the global maps.
     index, one row per visible frame, and deduplicated method declarations.
     Session notes appear as literal text and preserve their paragraph breaks.
     With a trace active, run :checkhealth unwind to check its language parsers.
+    Large full reports build in slices. Keep the originating window and
+    buffer current. A source edit during the build can cancel the report.
     Use :write {file} to save it.
 
 :UnwindRubyInfo                      *:UnwindRubyInfo*
@@ -209,7 +221,8 @@ In the sidebar or |:UnwindBuffer|:
     /           Search frames. <leader>f is an alias.
     r           Refresh file availability and Git checkout information.
     g?          Show the selected frame's recorded location and checkout.
-    s           Prompt for a name and save the session.
+    s           Name and save an untitled session. Rename saved sessions
+                in the session manager.
     E           Export to Markdown.
     = / :w      Sync staged edits and verified line updates.
     <BS>        Discard staged edits.
@@ -238,7 +251,7 @@ file. Git plugins are optional for using Unwind and play no role in verification
 5. HOOKS AND EXTENSIBILITY                                       *unwind-hooks*
 
 Listen for session_created, session_activated, session_changed, and
-session_deleted. Call off_event with the event name and the listener ID
+session_deleted. Successful filter changes emit session_changed. Call off_event with the event name and the listener ID
 returned by on_event.
 >lua
     local unwind = require("unwind")

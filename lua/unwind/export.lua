@@ -141,7 +141,7 @@ end
 ---@param session table
 ---@param opts? table Export configuration options
 ---@return { lines: string[], warnings: string[], manifest: table }
-function M.build(session, opts)
+function M.build(session, opts, checkouts, work)
   if not session then
     return {
       lines = { "# Unwind Investigation Export", "", "_No active session._" },
@@ -170,7 +170,8 @@ function M.build(session, opts)
 
   local session_name = session.name or "Untitled"
   local sidebar_filter = filter_enabled and "project source only" or "all sources"
-  local git_ctx = git.context()
+  local git_ctx = git.context(checkouts)
+  if work then git_ctx.track_buffer = work.track_buffer end
 
   local warnings = {}
   local manifest = {
@@ -221,7 +222,7 @@ function M.build(session, opts)
   local context_excerpts = 0
   local method_dedup_map = {} -- key: resolved_path + ":" + start_line + ":" + end_line -> method_index
   local frame_to_method_idx = {} -- included_idx -> method_index or nil
-  local unavailable_reasons = {}
+  local unavailable_reasons, frame_warnings = {}, {}
   local inline_warning_indexes = {}
   local reported_parser_warnings = {}
   local file_ids, file_paths, compact_rows = {}, {}, {}
@@ -236,8 +237,13 @@ function M.build(session, opts)
   end
 
   local extraction_ctx = source_extract.create_context()
-  local ok_extract, extract_err = pcall(function()
+  if work then
+    work.extraction = extraction_ctx
+    extraction_ctx.track_buffer = work.track_buffer
+  end
+  local function extract_frames()
     for idx, frame in ipairs(included_frames) do
+      if work then work.checkpoint() end
       local location_status = (frame.checkout or frame.source_anchor) and revisions.check(session, frame, git_ctx)
       local details = revisions.location_details(session, frame, location_status)
       frame_revision_details[idx] = details
@@ -246,11 +252,12 @@ function M.build(session, opts)
       if abs_target and not path_util.is_absolute(abs_target) then
         abs_target = root .. "/" .. abs_target
       end
-      if abs_target then
-        local canonical = canonical_paths[abs_target] or path_util.real_path(abs_target)
+      if abs_target and not verified_path then
+        local canonical = canonical_paths[abs_target] or git.cached_path(abs_target, git_ctx)
         canonical_paths[abs_target] = canonical
         abs_target = canonical
       end
+      if work then work.track_buffer(git_ctx.buffers[abs_target]) end
       local row
       if compact then
         local key = abs_target and path_util.comparison_key(abs_target)
@@ -317,6 +324,10 @@ function M.build(session, opts)
         else
           if extracted.warning and not parser_failure then
             table.insert(warnings, string.format("Frame %d (%s): %s", frame.raw_index or idx, frame.file or frame.path, extracted.warning))
+            if extracted.kind == "method" then
+              frame_warnings[idx] = extracted.warning
+              inline_warning_indexes[#warnings] = true
+            end
           end
 
           local dedup_key = extracted.source_id or string.format("%s:%d:%d", abs_target, extracted.start_line, extracted.end_line)
@@ -346,7 +357,7 @@ function M.build(session, opts)
               end_line = extracted.end_line,
               source_type = extracted.source_type,
               incomplete = extracted.incomplete or false,
-              warning = extracted.warning,
+              warning = extracted.kind == "excerpt" and extracted.warning or nil,
               file_id = row and row.file_id or nil,
             })
             local new_method_idx = #method_items
@@ -356,13 +367,17 @@ function M.build(session, opts)
         end
       end
     end
-  end)
+  end
 
-  -- Always release temporary extraction parser resources
-  extraction_ctx:dispose()
-
-  if not ok_extract then
-    error(extract_err)
+  if work then
+    -- The coroutine driver releases the context on error or cancellation.
+    extract_frames()
+    extraction_ctx:dispose()
+    work.extraction = nil
+  else
+    local ok_extract, extract_err = pcall(extract_frames)
+    extraction_ctx:dispose()
+    if not ok_extract then error(extract_err) end
   end
 
   manifest.extracted_methods = method_items
@@ -377,6 +392,7 @@ function M.build(session, opts)
   -- Render Investigation Path items
   local method_frame_links = {}
   for idx, frame in ipairs(included_frames) do
+    if work and idx % 64 == 0 then work.checkpoint() end
     local frame_num = idx
     local method_label = (frame.method and frame.method ~= "") and frame.method or (frame.file or "Unknown")
     local method_idx = frame_to_method_idx[idx]
@@ -399,6 +415,7 @@ function M.build(session, opts)
       table.insert(lines, "- " .. detail)
     end
 
+    if frame_warnings[idx] then table.insert(lines, "- Warning: " .. frame_warnings[idx]) end
     if method_idx then
       local m_item = method_items[method_idx]
       local label_prefix = (m_item.kind == "excerpt") and "Excerpt" or "Method"
@@ -426,6 +443,7 @@ function M.build(session, opts)
     table.insert(lines, "")
   else
     for _, item in ipairs(method_items) do
+      if work then work.checkpoint() end
       local label_prefix = (item.kind == "excerpt") and "Excerpt" or "Method"
       vim.list_extend(lines, { string.format("### %s %d", label_prefix, item.id), "", item.method_name, "" })
       table.insert(lines, string.format("File: %s", item.file))
@@ -448,7 +466,8 @@ function M.build(session, opts)
       local fence = get_safe_fence(item.code)
       table.insert(lines, string.format("%s%s", fence, item.lang or ""))
       local code_lines = vim.split(item.code, "\n", { plain = true })
-      for _, c_line in ipairs(code_lines) do
+      for idx, c_line in ipairs(code_lines) do
+        if work and idx % 256 == 0 then work.checkpoint() end
         table.insert(lines, c_line)
       end
       table.insert(lines, fence)
@@ -472,6 +491,7 @@ function M.build(session, opts)
 
   local warnings_heading = false
   for idx, w in ipairs(warnings) do
+    if work and idx % 64 == 0 then work.checkpoint() end
     if not inline_warning_indexes[idx] then
       if not warnings_heading then
         table.insert(lines, "")
@@ -518,7 +538,7 @@ end
 ---@param session? table Active session (defaults to state.current())
 ---@param opts? table Export configuration options
 ---@return integer bufnr Created buffer handle or -1 on error
-function M.export_to_buffer(session, opts)
+function M.export_to_buffer(session, opts, checkouts, work)
   local state = require("unwind.state")
   session = session or state.current()
 
@@ -527,7 +547,8 @@ function M.export_to_buffer(session, opts)
     return -1
   end
 
-  local result = M.build(session, opts)
+  local result = M.build(session, opts, checkouts, work)
+  if work then work.checkpoint() end
 
   ui.ensure_source_window()
   sidebar.ensure_source_window()
@@ -570,6 +591,68 @@ function M.export_to_buffer(session, opts)
   end
 
   return bufnr
+end
+
+--- Build a full report in slices while the originating view is still current.
+function M.export_in_background(session, opts, checkouts, is_current, complete)
+  local uv = vim.uv or vim.loop
+  local observed = {}
+  local deadline
+  local work = {
+    checkpoint = function()
+      if uv.hrtime() >= deadline then coroutine.yield() end
+    end,
+    track_buffer = function(buf)
+      if buf and observed[buf] == nil then
+        observed[buf] = vim.api.nvim_buf_get_changedtick(buf)
+      end
+    end,
+  }
+  local worker = coroutine.create(function()
+    local snapshot = vim.tbl_extend("force", {}, session, {
+      raw_frames = vim.deepcopy(session.raw_frames),
+    })
+    work.checkpoint()
+    M.export_to_buffer(snapshot, opts, checkouts, work)
+  end)
+
+  local stopped = false
+  local function stop()
+    stopped = true
+    if work.extraction then
+      work.extraction:dispose()
+      work.extraction = nil
+    end
+  end
+  local function advance()
+    if stopped then return end
+    local changed
+    for buf, tick in pairs(observed) do
+      if not vim.api.nvim_buf_is_loaded(buf) or vim.api.nvim_buf_get_changedtick(buf) ~= tick then
+        changed = true
+        break
+      end
+    end
+    if changed or not is_current() then
+      stop()
+      complete()
+      vim.notify("Unwind: Export skipped because the view or source changed.", vim.log.levels.INFO)
+      return
+    end
+    deadline = uv.hrtime() + 8 * 1000 * 1000
+    local ok, err = coroutine.resume(worker)
+    if ok and coroutine.status(worker) ~= "dead" then
+      vim.defer_fn(advance, 1)
+      return
+    end
+    stop()
+    complete()
+    if not ok then
+      vim.notify("Unwind: Could not build the export: " .. tostring(err), vim.log.levels.ERROR)
+    end
+  end
+  vim.schedule(advance)
+  return stop
 end
 
 return M

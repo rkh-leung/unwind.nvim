@@ -4,6 +4,23 @@
 local git = require("unwind.git")
 local path_util = require("unwind.path")
 local M = {}
+local uv = vim.uv or vim.loop
+local snapshots = setmetatable({}, { __mode = "k" })
+local last_write = {}
+local session_snapshots = setmetatable({}, { __mode = "k" })
+
+local function remember_snapshot(sessions, root, id)
+  local snapshot = { root = root, id = id }
+  snapshots[sessions] = snapshot
+  for _, session in ipairs(sessions) do
+    session_snapshots[session] = snapshot
+  end
+end
+
+function M.same_snapshot(left, right)
+  local a, b = session_snapshots[left], session_snapshots[right]
+  return a and b and a.root == b.root and a.id == b.id
+end
 
 local next_frame_uid = 0
 
@@ -148,42 +165,27 @@ function M.clear_corrupted(root)
   M._corrupted_roots[norm_root] = nil
 end
 
---- Validates a frame object decoded from persistence
----@param f any
----@return table? normalized_frame
+local function coordinate(value, legacy)
+  if value == nil then return 1 end
+  local number = tonumber(value)
+  if legacy and number == 0 then return 1 end
+  if number and number >= 1 and number < math.huge and number % 1 == 0 then return number end
+end
+
+local function frame_location(frame, legacy)
+  if type(frame) ~= "table" then return end
+  local path = frame.path or frame.file
+  if type(path) ~= "string" or vim.trim(path) == "" then return end
+  local line = coordinate(frame.line, legacy)
+  local col = coordinate(frame.col or frame.column, legacy)
+  if line and col then return path, line, col end
+end
+
+--- Validate a decoded frame. Older writers could persist zero coordinates.
 local function validate_frame(f)
-  if type(f) ~= "table" then
-    return nil
-  end
-
-  local path = f.path or f.file
-  if type(path) ~= "string" or vim.trim(path) == "" then
-    return nil
-  end
-
+  local path, line, col = frame_location(f, true)
+  if not path then return end
   local file = (type(f.file) == "string" and f.file ~= "") and f.file or path
-
-  -- Validate line: must be valid positive integer if provided
-  local line = 1
-  if f.line ~= nil then
-    local num = tonumber(f.line)
-    if not num or num < 1 or math.floor(num) ~= num then
-      return nil
-    end
-    line = math.floor(num)
-  end
-
-  -- Validate col / column: must be valid positive integer if provided
-  local col = 1
-  local raw_col = f.col or f.column
-  if raw_col ~= nil then
-    local num = tonumber(raw_col)
-    if not num or num < 1 or math.floor(num) ~= num then
-      return nil
-    end
-    col = math.floor(num)
-  end
-
   local method = (type(f.method) == "string") and f.method or ""
   local origin = (f.origin == "manual" or f.origin == "stacktrace") and f.origin or "stacktrace"
   local raw_line = (type(f.raw_line) == "string") and f.raw_line or ""
@@ -218,6 +220,26 @@ local function validate_frame(f)
   }
 end
 
+-- Read the exact snapshot used for optimistic concurrency. Missing files are
+-- represented by false, while nil signals an I/O failure.
+local function read_snapshot(filepath)
+  local stat, err, code = uv.fs_stat(filepath)
+  if not stat then
+    if code == "ENOENT" then return false end
+    return nil, err
+  end
+  if stat.type ~= "file" then return nil, "not a regular file" end
+  local f, open_err = io.open(filepath, "r")
+  if not f then return nil, open_err end
+  local content, read_err = f:read("*all")
+  f:close()
+  return content, read_err
+end
+
+local function snapshot_id(content)
+  return content and vim.fn.sha256(content)
+end
+
 --- Load persisted sessions from disk for a given project root
 --- Lazy-loaded on demand. Handles corrupt files gracefully with structural validation.
 --- Preserves original bytes and tags root as corrupted if invalid.
@@ -227,23 +249,19 @@ function M.load(root)
   local norm_root = vim.fs.normalize(root)
   local filepath = M.storage_path(norm_root)
 
-  local stat = (vim.uv or vim.loop).fs_stat(filepath)
-  if not stat or stat.type ~= "file" then
-    return {}
-  end
-
-  local f = io.open(filepath, "r")
-  if not f then
-    -- Existing file could not be opened for reading: protect it from overwrite!
+  local content = read_snapshot(filepath)
+  if content == false then
+    local empty = {}
+    remember_snapshot(empty, norm_root, false)
+    M._corrupted_roots[norm_root] = nil
+    return empty
+  elseif content == nil then
     M._corrupted_roots[norm_root] = true
     vim.notify("Unwind: Could not open existing session file for read: " .. filepath, vim.log.levels.WARN)
     return {}
   end
 
-  local content = f:read("*all")
-  f:close()
-
-  if not content or vim.trim(content) == "" then
+  if vim.trim(content) == "" then
     -- Empty state file is invalid/corrupt
     M._corrupted_roots[norm_root] = true
     vim.notify("Unwind: Persisted sessions file is empty: " .. filepath, vim.log.levels.WARN)
@@ -283,6 +301,16 @@ function M.load(root)
 
   local sessions_list = {}
   local raw_list = data.sessions
+  local ids, names = {}, {}
+  local function unique(value, used)
+    local candidate, suffix = value, 2
+    while used[candidate] do
+      candidate = value .. " (" .. suffix .. ")"
+      suffix = suffix + 1
+    end
+    used[candidate] = true
+    return candidate
+  end
 
   for s_idx, s_data in ipairs(raw_list) do
     if type(s_data) ~= "table" or type(s_data.name) ~= "string" or vim.trim(s_data.name) == "" then
@@ -324,8 +352,8 @@ function M.load(root)
       end
     end
     table.insert(sessions_list, {
-      id = (type(s_data.id) == "string" and s_data.id ~= "") and s_data.id or ("sess_" .. os.time() .. "_" .. #sessions_list),
-      name = vim.trim(s_data.name),
+      id = unique((type(s_data.id) == "string" and s_data.id ~= "") and s_data.id or ("legacy_" .. s_idx), ids),
+      name = unique(vim.trim(s_data.name), names),
       note = note,
       primary_repo = checkout_revisions[s_data.primary_repo] and s_data.primary_repo or nil,
       checkout_revisions = next(checkout_revisions) and checkout_revisions or nil,
@@ -347,6 +375,7 @@ function M.load(root)
 
   -- Successfully decoded and validated
   M._corrupted_roots[norm_root] = nil
+  remember_snapshot(sessions_list, norm_root, snapshot_id(content))
   return sessions_list
 end
 
@@ -371,9 +400,24 @@ function M.save(root, sessions)
 
   local serialized_sessions = {}
   local staged_sizes = {}
+  local ids, names = {}, {}
   for _, s in ipairs(sessions or {}) do
-    if s.saved and s.name then
+    if s.saved then
+      local id = s.id
+      local name = type(s.name) == "string" and vim.trim(s.name) or ""
+      if type(id) ~= "string" or id == "" or ids[id] or name == "" or names[name] then
+        vim.notify("Unwind: Saved session IDs and names must be unique and nonempty.", vim.log.levels.ERROR)
+        return false
+      end
+      ids[id], names[name] = true, true
       local serialized = M.serialize_session(s)
+      serialized.name = name
+      for index, frame in ipairs(serialized.frames) do
+        if not frame_location(frame) then
+          vim.notify(string.format("Unwind: Invalid location in session '%s', frame %d.", name, index), vim.log.levels.ERROR)
+          return false
+        end
+      end
       local ok_enc, encoded = pcall(vim.json.encode, serialized)
       if ok_enc and encoded then
         staged_sizes[s] = #encoded
@@ -394,30 +438,45 @@ function M.save(root, sessions)
     return false
   end
 
-  local tmp_path = filepath .. ".tmp." .. tostring((vim.uv or vim.loop).hrtime())
-  local f = io.open(tmp_path, "w")
-  if not f then
-    vim.notify("Unwind: Could not open temporary state file for write: " .. tmp_path, vim.log.levels.ERROR)
+  local lock = filepath .. ".lock"
+  local locked, lock_err = uv.fs_mkdir(lock, 448)
+  if not locked then
+    vim.notify("Unwind: Could not lock project sessions: " .. tostring(lock_err), vim.log.levels.ERROR)
     return false
   end
 
-  local ok_write, write_err = f:write(json_text)
-  local ok_flush, flush_err = f:flush()
-  f:close()
+  local tmp_path = filepath .. ".tmp." .. tostring(uv.hrtime())
+  local ok, saved, err = pcall(function()
+    local content, read_err = read_snapshot(filepath)
+    if content == nil then return false, read_err end
+    local snapshot = snapshots[sessions]
+    -- Snapshot-bound lists keep their own version, even if another list was
+    -- loaded or saved in this process. Fresh lists can replace our own write.
+    local expected = last_write[norm_root]
+    if snapshot and snapshot.root == norm_root then expected = snapshot.id end
+    if snapshot_id(content) ~= (expected or false) then
+      return false, "Project sessions changed on disk. Reopen Neovim to load them before retrying."
+    end
 
-  if not ok_write or not ok_flush then
-    pcall(os.remove, tmp_path)
-    local err_msg = tostring(write_err or flush_err or "write error")
-    vim.notify("Unwind: Failed to write session state: " .. err_msg, vim.log.levels.ERROR)
+    local f, open_err = io.open(tmp_path, "w")
+    if not f then return false, open_err end
+    local wrote, write_err = f:write(json_text)
+    local flushed, flush_err = f:flush()
+    local closed, close_err = f:close()
+    if not (wrote and flushed and closed) then
+      return false, write_err or flush_err or close_err
+    end
+    return os.rename(tmp_path, filepath)
+  end)
+  if not (ok and saved) then pcall(os.remove, tmp_path) end
+  uv.fs_rmdir(lock)
+  if not (ok and saved) then
+    vim.notify("Unwind: Failed to save project sessions: " .. tostring(ok and err or saved), vim.log.levels.ERROR)
     return false
   end
-
-  local ok_rename, err = os.rename(tmp_path, filepath)
-  if not ok_rename then
-    pcall(os.remove, tmp_path)
-    vim.notify("Unwind: Failed to atomically save session state: " .. tostring(err), vim.log.levels.ERROR)
-    return false
-  end
+  local id = snapshot_id(json_text)
+  last_write[norm_root] = id
+  if sessions then remember_snapshot(sessions, norm_root, id) end
 
   -- Only commit staged persisted sizes after atomic disk write succeeds
   for s, sz in pairs(staged_sizes) do

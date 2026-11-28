@@ -34,6 +34,25 @@ function M.invalidate(root)
   git_gems.clear_cache()
 end
 
+local function parse_library_path(path)
+  local gem = ruby_path.parse_gem_path(path)
+  local git_gem = not gem and ruby_path.parse_bundler_git_path(path) or nil
+  local stdlib_path = not gem and not git_gem and ruby_path.parse_stdlib_path(path) or nil
+  return gem, git_gem, stdlib_path
+end
+
+function M.is_library_path(path)
+  local gem, git_gem, stdlib_path = parse_library_path(path)
+  return gem ~= nil or git_gem ~= nil or stdlib_path ~= nil
+end
+
+M.read_environment_async = environment.read_async
+
+function M.use_environment(root, env)
+  M.invalidate(root)
+  environment.env_cache[vim.fs.normalize(root)] = env or false
+end
+
 --- Public API: resolve a stack frame path to a local Ruby file
 ---@param frame_path string
 ---@param opts? { root?: string, force_reload?: boolean }
@@ -63,9 +82,7 @@ function M.resolve(frame_path, opts)
   end
 
   -- 1. Try parsing path pattern before loading/probing environment (fast fail)
-  local parsed_gem = ruby_path.parse_gem_path(frame_path)
-  local parsed_git_gem = not parsed_gem and ruby_path.parse_bundler_git_path(frame_path) or nil
-  local parsed_stdlib = not parsed_gem and not parsed_git_gem and ruby_path.parse_stdlib_path(frame_path) or nil
+  local parsed_gem, parsed_git_gem, parsed_stdlib = parse_library_path(frame_path)
 
   -- If path has no Ruby library signatures, do not pollute negative cache
   if not parsed_gem and not parsed_git_gem and not parsed_stdlib then

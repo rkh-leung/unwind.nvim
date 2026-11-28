@@ -1063,6 +1063,7 @@ do
 
   test_sessions.delete(reloaded[1], list, test_root)
   pcall(os.remove, storage_file)
+  require("unwind.state").reset()
 end
 
 print("--> [Session Spec 2] Ingestion does not overwrite saved session...")
@@ -1097,6 +1098,7 @@ do
   -- Cleanup
   test_sessions.delete(s_a, unwind.state.sessions, test_root)
   pcall(os.remove, storage_file)
+  require("unwind.state").reset()
   unwind.clear()
 end
 
@@ -1135,6 +1137,7 @@ do
   test_sessions.delete(s, unwind.state.sessions, test_root)
   local storage_file = test_sessions.storage_path(test_root)
   pcall(os.remove, storage_file)
+  require("unwind.state").reset()
   unwind.clear()
 end
 
@@ -1208,6 +1211,7 @@ do
   test_sidebar.hide()
   test_sessions.delete(s, unwind.state.sessions, test_root)
   pcall(os.remove, storage_file)
+  require("unwind.state").reset()
   unwind.clear()
 end
 
@@ -1266,6 +1270,7 @@ do
 
   test_sessions.delete(reloaded[1], unwind.state.sessions, test_root)
   pcall(os.remove, storage_file)
+  require("unwind.state").reset()
 end
 
 print("--> [Session Spec 8] Persistence hot-path assertion: zero disk writes during navigation...")
@@ -1337,11 +1342,13 @@ end
 print("--> [Review Regression 2] Persistence save failure triggers rollback on save/rename/delete/frame-delete...")
 do
   local test_sessions = require("unwind.sessions")
-  local test_root = vim.fs.normalize(vim.fn.getcwd())
+  local state = require("unwind.state")
+  local test_env = require("tests.helpers.environment")
+  local test_root = test_env.create_temp_dir("rollback_")
 
   -- 1. Rollback on save_working()
   local s_work = test_sessions.new_working(test_root, { { file = "a.py", line = 1 } })
-  local session_list = {}
+  local session_list = state.ensure_sessions_loaded(test_root)
   local orig_save = test_sessions.save
   test_sessions.save = function() return false end
 
@@ -1353,7 +1360,7 @@ do
 
   -- 2. Rollback on rename()
   test_sessions.save = orig_save
-  test_sessions.save_working(s_work, "Initial Name", session_list, test_root)
+  assert(test_sessions.save_working(s_work, "Initial Name", session_list, test_root))
   test_sessions.save = function() return false end
 
   local ok_rename = test_sessions.rename(s_work, "New Name", session_list, test_root)
@@ -1368,8 +1375,8 @@ do
 
   -- 4. Rollback on delete_frame_from_session()
   unwind.clear()
-  unwind.state.active_session = s_work
-  rawset(unwind.state, "sessions", session_list)
+  unwind.activate_session(s_work)
+  assert_eq(#s_work.frames, 1, "visible frame exists before attempting deletion")
   assert_eq(#s_work.raw_frames, 1, "1 raw frame before delete")
   unwind.delete_frame_from_session(s_work, 1)
   assert_eq(#s_work.raw_frames, 1, "raw_frames must roll back after failed persistence")
@@ -1378,6 +1385,7 @@ do
   test_sessions.save = orig_save
   test_sessions.delete(s_work, session_list, test_root)
   unwind.clear()
+  test_env.cleanup_dir(test_root)
 end
 
 print("--> [Review Regression 3] Active vs non-active frame deletion visual synchronization...")
@@ -1492,6 +1500,7 @@ do
   test_sidebar.hide()
   test_sessions.delete(reloaded[1], unwind.state.sessions, test_root)
   pcall(os.remove, storage_file)
+  require("unwind.state").reset()
   unwind.clear()
 end
 

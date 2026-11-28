@@ -66,9 +66,8 @@ function M.parse_async(text, cb)
       "--headless",
       "-u", "NONE",
       "-i", "NONE",
-      "-c", string.format("set rtp+=%s", rtp_entry),
-      "-c", string.format("luafile %s", worker_path),
-      "-c", "qa!",
+      "--cmd", "set runtimepath^=" .. vim.fn.escape(vim.fn.fnameescape(rtp_entry), ","),
+      "-l", worker_path,
     },
     stdio = { stdin, stdout, stderr },
   }, function(code, signal)

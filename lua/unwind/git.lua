@@ -13,24 +13,34 @@ function M.sha(value)
   end
 end
 
-local function run(repo, args)
-  local command = { "git", "-C", repo, "-c", "core.fsmonitor=false", "--literal-pathspecs", "--no-replace-objects" }
-  vim.list_extend(command, args)
-  local ok, result = pcall(function()
-    return vim.system(command, { env = { GIT_OPTIONAL_LOCKS = "0" }, timeout = 3000 }):wait()
-  end)
-  if ok and result.code == 0 then
-    return result.stdout
-  end
+local function command(repo)
+  return { "git", "-C", repo, "-c", "core.fsmonitor=false", "--literal-pathspecs", "--no-replace-objects",
+    "rev-parse", "--show-toplevel", "HEAD", "--symbolic-full-name", "HEAD" }
 end
 
-function M.context()
+local function read_revision(repo, callback)
+  local ok, process = pcall(vim.system, command(repo),
+    { env = { GIT_OPTIONAL_LOCKS = "0" }, timeout = 3000 }, callback)
+  if ok then return process end
+end
+
+local function store_revision(ctx, root, result)
+  local output = result and result.code == 0 and result.stdout or ""
+  local reported, oid, ref = output:match("^([^\r\n]+)\r?\n(%x+)\r?\n([^\r\n]+)")
+  local sha = M.sha(oid)
+  ctx.repos[root] = reported and M.path(reported) == root and sha and {
+    revision = { sha = sha, branch = ref:match("^refs/heads/(.+)$") },
+  } or false
+end
+
+function M.context(checkouts, work)
   local modified, buffers = {}, {}
   for _, buf in ipairs(vim.api.nvim_list_bufs()) do
     local name = vim.api.nvim_buf_get_name(buf)
     if name ~= "" and vim.api.nvim_buf_is_loaded(buf) and vim.bo[buf].buftype == "" then
       local file = M.path(name)
       buffers[file] = buf
+      if work then work.observe_buffer(buf, name) end
       if vim.bo[buf].modified then modified[file] = true end
     end
   end
@@ -42,9 +52,12 @@ function M.context()
     stale_buffers = {},
     capture_paths = {},
     stat = {},
+    source_stats = {},
+    track_buffer = work and work.track_buffer,
+    track_path = work and work.track_path,
     anchors = {},
-    roots = {},
-    repos = {},
+    roots = checkouts and checkouts.roots or {},
+    repos = checkouts and checkouts.repos or {},
   }
 end
 
@@ -55,6 +68,17 @@ function M.cached_path(path, ctx)
     ctx.capture_paths[path] = resolved
   end
   return resolved
+end
+
+function M.source_stat(file, ctx)
+  local stat = ctx.source_stats[file]
+  if stat == nil then
+    stat = uv.fs_stat(file)
+    ctx.source_stats[file] = stat or false
+    ctx.stat[file] = stat ~= nil and stat.type == "file"
+    if ctx.track_path then ctx.track_path(file, stat) end
+  end
+  return stat or nil
 end
 
 function M.disk_lines(file, ctx)
@@ -69,7 +93,7 @@ end
 function M.outdated(file, ctx)
   if ctx.stale_buffers[file] ~= nil then return ctx.stale_buffers[file] end
   local buf = ctx.buffers[file]
-  if not buf or ctx.modified[file] or not path_util.is_file(file) then return false end
+  if not buf or ctx.modified[file] or not path_util.is_file(file, ctx.stat) then return false end
   local disk = M.disk_lines(file, ctx)
   if not disk then return false end
   local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
@@ -78,7 +102,7 @@ function M.outdated(file, ctx)
   return ctx.stale_buffers[file]
 end
 
-function M.root(dir, ctx)
+local function discover_root(dir, ctx)
   if not ctx.available or not dir or dir == "" then return end
   if ctx.roots[dir] ~= nil then return ctx.roots[dir] or nil end
   dir = M.path(dir)
@@ -92,13 +116,7 @@ function M.root(dir, ctx)
     end
     table.insert(visited, dir)
     if uv.fs_stat(dir .. "/.git") then
-      local output = run(dir, { "rev-parse", "--show-toplevel", "HEAD", "--symbolic-full-name", "HEAD" })
-      local reported, oid, ref = (output or ""):match("^([^\r\n]+)\r?\n(%x+)\r?\n([^\r\n]+)")
-      local sha = M.sha(oid)
-      if reported and M.path(reported) == dir and sha then
-        root = dir
-        ctx.repos[root] = { revision = { sha = sha, branch = ref:match("^refs/heads/(.+)$") } }
-      end
+      root = dir
       -- A stale .git pointer must not fall back to an enclosing repository.
       break
     end
@@ -110,6 +128,62 @@ function M.root(dir, ctx)
     ctx.roots[candidate] = root or false
   end
   return root or nil
+end
+
+function M.root(dir, ctx)
+  local root = discover_root(dir, ctx)
+  if not root then return end
+  if ctx.repos[root] == nil then
+    local process = read_revision(root)
+    store_revision(ctx, root, process and process:wait())
+  end
+  if ctx.repos[root] then return root end
+end
+
+-- Start at most four Git probes at a time. The callback runs on the editor
+-- loop and receives checkout data only. Source and buffer state are read at apply.
+function M.prefetch(directories, complete)
+  local ctx = { available = vim.fn.executable("git") == 1, roots = {}, repos = {} }
+  if not ctx.available then return end
+
+  local roots, seen = {}, {}
+  for _, dir in ipairs(directories) do
+    local root = discover_root(dir, ctx)
+    if root and not seen[root] then
+      roots[#roots + 1] = root
+      seen[root] = true
+    end
+  end
+  if #roots == 0 then return end
+
+  local next_root, pending = 1, 0
+  local running, cancelled = {}, false
+  local function advance()
+    if cancelled then return end
+    while pending < 4 and next_root <= #roots do
+      local root = roots[next_root]
+      next_root = next_root + 1
+      local process = read_revision(root, vim.schedule_wrap(function(result)
+        running[root] = nil
+        pending = pending - 1
+        if cancelled then return end
+        store_revision(ctx, root, result)
+        advance()
+      end))
+      if process then
+        running[root] = process
+        pending = pending + 1
+      else
+        ctx.repos[root] = false
+      end
+    end
+    if pending == 0 then complete(ctx) end
+  end
+  vim.schedule(advance)
+  return function()
+    cancelled = true
+    for _, process in pairs(running) do pcall(process.kill, process, 15) end
+  end
 end
 
 function M.same_revision(a, b)

@@ -13,7 +13,7 @@ local session_id_seq = 0
 
 local function next_session_id()
   session_id_seq = session_id_seq + 1
-  return string.format("sess_%d_%d", os.time(), session_id_seq)
+  return string.format("sess_%d_%s_%d", vim.fn.getpid(), tostring((vim.uv or vim.loop).hrtime()), session_id_seq)
 end
 
 local function alloc_frame_uid()
@@ -129,7 +129,8 @@ end
 --- Defaults to an unnamed transient session with empty frames
 ---@param opts? { id?: string, name?: string, transient?: boolean, root?: string, frames?: table[], filter_enabled?: boolean, runtime_sha?: string }
 ---@return table session
-function M.create(opts)
+---@param ctx? table Operation-scoped checkout and source context
+function M.prepare_create(opts, ctx, checkpoint)
   opts = opts or {}
   local root = opts.root or vim.fs.normalize(vim.fn.getcwd())
   local name = opts.name
@@ -140,7 +141,8 @@ function M.create(opts)
 
   local raw_frames = {}
   if opts.frames then
-    for _, f in ipairs(opts.frames) do
+    for index, f in ipairs(opts.frames) do
+      if checkpoint and index % 128 == 0 then checkpoint() end
       local frame = normalize_frame(f)
       -- The incoming frame does not carry its previous session's repository baselines.
       frame.checkout, frame.checkout_pending, frame.original_location, frame.source_anchor = nil, nil, nil, nil
@@ -166,11 +168,17 @@ function M.create(opts)
     filter_enabled = opts.filter_enabled or false,
   }
 
-  local ctx = git.context()
+  ctx = ctx or git.context()
   revisions.capture_primary(session, ctx)
   for _, frame in ipairs(raw_frames) do
+    if checkpoint then checkpoint() end
     capture(session, frame, ctx)
   end
+  return session
+end
+
+function M.create(opts, ctx)
+  local session = M.prepare_create(opts, ctx)
   events.emit("session_created", session)
   return session
 end
@@ -204,7 +212,9 @@ local function mutate(session, apply, session_list)
         slot = index
         break
       end
-      if candidate.name == session.name and candidate.id == session.id then slot = index end
+      if candidate.id == session.id and persistence.same_snapshot(candidate, session) then
+        slot = index
+      end
     end
     if not slot then return false, "Saved session is no longer available." end
     cached = session_list[slot]
@@ -218,7 +228,7 @@ local function mutate(session, apply, session_list)
 
   if slot then
     session_list[slot] = session
-    local ok = persistence.save(session.root, session_list)
+    local ok = M.save(session.root, session_list)
     if not ok then
       session_list[slot] = cached
       if undo then
@@ -235,26 +245,58 @@ local function mutate(session, apply, session_list)
   return true, nil
 end
 
---- Capture pending locations only after their previously missing source resolves.
-function M.capture_resolved(session, session_list, ctx)
-  local pending = {}
+local function resolved_pending(frame)
+  return frame.checkout_pending and frame.navigable
+end
+
+-- Capture against a detached refresh draft. The live commit handles disk
+-- persistence and emits the lifecycle event.
+function M.prepare_resolved(session, ctx, checkpoint)
   for _, frame in ipairs(session.raw_frames or {}) do
-    if frame.checkout_pending and frame.navigable then
-      table.insert(pending, frame)
+    if resolved_pending(frame) then
+      checkpoint()
+      frame.checkout, frame.checkout_pending, frame.source_anchor, frame.method_anchor = revisions.capture(session, frame, ctx)
+    end
+  end
+end
+
+--- Capture pending locations only after their previously missing source resolves.
+function M.capture_resolved(session, session_list, ctx, draft)
+  local pending = {}
+  for index, frame in ipairs(session.raw_frames or {}) do
+    if resolved_pending(frame) then
+      table.insert(pending, index)
     end
   end
   if #pending == 0 then return true end
-  ctx = ctx or git.context()
+  if not draft then ctx = ctx or git.context() end
   return mutate(session, function(s)
-    for _, frame in ipairs(pending) do
-      frame.checkout, frame.checkout_pending, frame.source_anchor, frame.method_anchor = revisions.capture(s, frame, ctx)
+    if draft then s.checkout_revisions = draft.checkout_revisions end
+    for _, index in ipairs(pending) do
+      local frame = s.raw_frames[index]
+      if draft then
+        local captured = draft.raw_frames[index]
+        frame.checkout, frame.checkout_pending = captured.checkout, captured.checkout_pending
+        frame.source_anchor, frame.method_anchor = captured.source_anchor, captured.method_anchor
+      else
+        frame.checkout, frame.checkout_pending, frame.source_anchor, frame.method_anchor = revisions.capture(s, frame, ctx)
+      end
     end
     return function()
-      for _, frame in ipairs(pending) do
+      for _, index in ipairs(pending) do
+        local frame = s.raw_frames[index]
         frame.checkout, frame.checkout_pending, frame.source_anchor = nil, true, nil
         frame.method_anchor = nil
       end
     end
+  end, session_list)
+end
+
+function M.set_filter(session, enabled, session_list)
+  local previous = session.filter_enabled
+  return mutate(session, function(s)
+    s.filter_enabled = enabled
+    return function() s.filter_enabled = previous end
   end, session_list)
 end
 
@@ -554,6 +596,9 @@ end
 ---@return boolean success
 ---@return string? error_message
 function M.save_working(session, name, sessions, root)
+  if session._persisted_size or vim.tbl_contains(sessions, session) then
+    return false, "Session is already saved. Rename it in the session manager."
+  end
   local trimmed = vim.trim(name or "")
   if trimmed == "" then
     return false, "Session name cannot be empty."
@@ -618,13 +663,14 @@ function M.rename(session, new_name, sessions, root)
     end
   end
 
-  local old_name = session.name
+  local old_name, old_updated_at = session.name, session.updated_at
   session.name = trimmed
   session.updated_at = os.time()
   local ok = M.save(root, sessions)
   if not ok then
     -- Rollback
     session.name = old_name
+    session.updated_at = old_updated_at
     return false, "Failed to persist session rename."
   end
 
@@ -640,7 +686,7 @@ end
 function M.delete(session, sessions, root)
   local target_idx = nil
   for idx, s in ipairs(sessions) do
-    if s == session or (session.id and s.id == session.id) then
+    if s == session or (session.id and s.id == session.id and persistence.same_snapshot(s, session)) then
       target_idx = idx
       break
     end
@@ -650,7 +696,7 @@ function M.delete(session, sessions, root)
     return false
   end
 
-  table.remove(sessions, target_idx)
+  local cached = table.remove(sessions, target_idx)
   local old_saved = session.saved
   local old_transient = session.transient
   local old_persisted_size = session._persisted_size
@@ -661,7 +707,7 @@ function M.delete(session, sessions, root)
   local ok = M.save(root, sessions)
   if not ok then
     -- Rollback
-    table.insert(sessions, target_idx, session)
+    table.insert(sessions, target_idx, cached)
     session.saved = old_saved
     session.transient = old_transient
     session._persisted_size = old_persisted_size

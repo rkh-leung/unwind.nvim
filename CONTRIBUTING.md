@@ -2,6 +2,8 @@
 
 Thank you for your interest in contributing to `unwind.nvim`!
 
+The [contributor guide](doc/breakdown.md) walks through running a clean checkout, finding the owning modules, and testing changes to commands, session state, and responsiveness.
+
 ## Development Setup
 
 1. Clone the repository:

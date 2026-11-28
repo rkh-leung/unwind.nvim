@@ -92,54 +92,40 @@ end
 ---@return table actions
 function M.build_actions(session, config)
   local unwind = require("unwind")
+  local function resolve(item, frames)
+    if not item or item.session ~= session or state.current() ~= session then return end
+    for index, frame in ipairs(frames or {}) do
+      if (item.uid and frame.uid == item.uid) or (not item.uid and frame == item.frame) then
+        return index, frame
+      end
+    end
+  end
+
   return {
     jump = function(item)
-      if not item then
-        return
-      end
-      local cur_sess = state.current() or session
-      local target_idx = nil
-      for d_idx, f in ipairs(cur_sess.frames or {}) do
-        if f == item.frame or (item.uid and f.uid == item.uid) or (f.raw_index and f.raw_index == item.raw_index) then
-          target_idx = d_idx
-          break
-        end
-      end
-      if not target_idx then
-        target_idx = item.index
-      end
-      navigation.jump_to_frame(cur_sess, target_idx)
+      local index = resolve(item, session.frames)
+      if index then navigation.jump_to_frame(session, index) end
     end,
     delete = function(item)
-      if not item then
+      local index = resolve(item, session.raw_frames)
+      if not index or not require("unwind.buffer").allow_session_update(session) then return end
+      local visible_index = resolve(item, session.frames)
+      if visible_index then
+        unwind.delete_frame_from_session(session, visible_index)
         return
       end
-      local cur_sess = state.current() or session
-      if cur_sess ~= session or not require("unwind.buffer").allow_session_update(session) then
+      local saved = state.ensure_sessions_loaded(session.root)
+      local ok, err = require("unwind.sessions").remove_frame(session, index, saved)
+      if not ok then
+        vim.notify("Unwind: Failed to delete frame: " .. tostring(err), vim.log.levels.ERROR)
         return
       end
-      local target_idx = nil
-      for d_idx, f in ipairs(cur_sess.frames or {}) do
-        if f == item.frame or (item.uid and f.uid == item.uid) or (f.raw_index and f.raw_index == item.raw_index) then
-          target_idx = d_idx
-          break
-        end
-      end
-      if target_idx then
-        unwind.delete_frame_from_session(cur_sess, target_idx)
-      elseif item.raw_index then
-        local saved_sessions = state.ensure_sessions_loaded(cur_sess.root)
-        require("unwind.sessions").remove_frame(cur_sess, item.raw_index, saved_sessions)
-        session_actions.rebuild_derived(cur_sess, config)
-        session_actions.refresh_active_presentation(cur_sess)
-      end
+      session_actions.rebuild_derived(session, config)
+      session_actions.refresh_active_presentation(session)
     end,
     annotate = function(item)
-      if not item then
-        return
-      end
-      local cur_sess = state.current() or session
-      unwind.annotate(item.frame or item.index, cur_sess)
+      local _, frame = resolve(item, session.raw_frames)
+      if frame then unwind.annotate(frame, session) end
     end,
   }
 end

@@ -9,16 +9,43 @@ local ui = require("unwind.ui")
 local navigation = require("unwind.navigation")
 local session_actions = require("unwind.session_actions")
 local revisions = require("unwind.revisions")
+local events = require("unwind.events")
+local git = require("unwind.git")
 
 local M = {}
+
+local function capture_session(root, frames, text, config, activate, prepare)
+  local function capture(checkouts, work)
+    local context = git.context(checkouts, work)
+    local session = sessions.prepare_create({
+      root = root,
+      frames = frames,
+      runtime_sha = revisions.trace_runtime_sha(text),
+      filter_enabled = config.filter_out_of_project or false,
+    }, context, work and work.checkpoint)
+    return session, context
+  end
+
+  local function publish(session, context)
+    context.track_buffer, context.track_path = nil, nil
+    -- Creation listeners can change buffers or checkouts before activation.
+    local can_reuse = not events.has_listeners("session_created")
+    events.emit("session_created", session)
+    activate(session, can_reuse and context or nil)
+    return session
+  end
+
+  if prepare and prepare(root, frames, capture, publish) then return end
+  return publish(capture())
+end
 
 --- Ingest a raw plain-text stacktrace string
 ---@param text string
 ---@param config table
 ---@param state table
----@param activate_fn fun(session: table)
+---@param activate_fn fun(session: table, capture_context?: table)
 ---@return table|nil session
-function M.from_text(text, config, state, activate_fn)
+function M.from_text(text, config, state, activate_fn, prepare)
   if not text or text == "" then
     vim.notify("Unwind: Ingested text is empty.", vim.log.levels.WARN)
     return nil
@@ -43,27 +70,16 @@ function M.from_text(text, config, state, activate_fn)
     return nil
   end
 
-  local filter_enabled = config.filter_out_of_project or false
-  local session = sessions.create({
-    root = root,
-    frames = frames,
-    runtime_sha = revisions.trace_runtime_sha(text),
-    filter_enabled = filter_enabled,
-    transient = true,
-    name = nil,
-  })
-
-  activate_fn(session)
-  return session
+  return capture_session(root, frames, text, config, activate_fn, prepare)
 end
 
 --- Ingest stacktrace from clipboard register '+'
 --- Always creates a NEW unnamed transient session rather than mutating active session.
 ---@param config table
 ---@param state table
----@param activate_fn fun(session: table)
+---@param activate_fn fun(session: table, capture_context?: table)
 ---@return table|nil session
-function M.from_clipboard(config, state, activate_fn)
+function M.from_clipboard(config, state, activate_fn, prepare)
   local text = vim.fn.getreg("+")
   if not text or text == "" then
     vim.notify("Unwind: Clipboard (+) is empty.", vim.log.levels.WARN)
@@ -89,17 +105,7 @@ function M.from_clipboard(config, state, activate_fn)
     return nil
   end
 
-  local session = sessions.create({
-    root = root,
-    frames = frames,
-    runtime_sha = revisions.trace_runtime_sha(text),
-    name = nil,
-    transient = true,
-    filter_enabled = config.filter_out_of_project or false,
-  })
-
-  activate_fn(session)
-  return session
+  return capture_session(root, frames, text, config, activate_fn, prepare)
 end
 
 --- Ingest stacktrace from a 1-indexed line range
@@ -107,19 +113,19 @@ end
 ---@param line2 number
 ---@param config table
 ---@param state table
----@param activate_fn fun(session: table)
-function M.from_range(line1, line2, config, state, activate_fn)
+---@param activate_fn fun(session: table, capture_context?: table)
+function M.from_range(line1, line2, config, state, activate_fn, prepare)
   line1, line2 = math.min(line1, line2), math.max(line1, line2)
   local bufnr = vim.api.nvim_get_current_buf()
   local lines = vim.api.nvim_buf_get_lines(bufnr, line1 - 1, line2, false)
-  return M.from_text(table.concat(lines, "\n"), config, state, activate_fn)
+  return M.from_text(table.concat(lines, "\n"), config, state, activate_fn, prepare)
 end
 
 --- Ingest stacktrace from visual selection range
 ---@param config table
 ---@param state table
----@param activate_fn fun(session: table)
-function M.from_selection(config, state, activate_fn)
+---@param activate_fn fun(session: table, capture_context?: table)
+function M.from_selection(config, state, activate_fn, prepare)
   local mode = vim.fn.mode()
   if mode:find("[vV\22]") then
     vim.cmd([[execute "normal! \<ESC>"]])
@@ -140,15 +146,15 @@ function M.from_selection(config, state, activate_fn)
     s_row, e_row = e_row, s_row
   end
 
-  return M.from_range(s_row, e_row, config, state, activate_fn)
+  return M.from_range(s_row, e_row, config, state, activate_fn, prepare)
 end
 
 --- Ingest stacktrace from a file path
 ---@param filepath string
 ---@param config table
 ---@param state table
----@param activate_fn fun(session: table)
-function M.from_file(filepath, config, state, activate_fn)
+---@param activate_fn fun(session: table, capture_context?: table)
+function M.from_file(filepath, config, state, activate_fn, prepare)
   if not filepath or filepath == "" then
     vim.notify("Unwind: File path must be specified.", vim.log.levels.ERROR)
     return
@@ -182,7 +188,7 @@ function M.from_file(filepath, config, state, activate_fn)
     content = content:sub(1, limit)
   end
 
-  return M.from_text(content, config, state, activate_fn)
+  return M.from_text(content, config, state, activate_fn, prepare)
 end
 
 return M

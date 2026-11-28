@@ -425,50 +425,33 @@ do
   unwind.clear()
 end
 
-print("--> [Follow-up 2] toggle_filter identity precedence: IDs over duplicate names & legacy sessions...")
+print("--> [Follow-up 2] Legacy duplicate names reopen with distinct identities and filter independently...")
 do
   unwind.clear()
-  local temp_dir = vim.fn.tempname()
-  vim.fn.mkdir(temp_dir, "p")
-
-  -- Create two distinct sessions sharing the same name but different IDs
-  local sess_1 = sessions.create({
-    id = "id_alpha",
+  local temp_dir = test_env.create_temp_dir("legacy_filter_")
+  local persistence = require("unwind.persistence")
+  local path, state_dir = persistence.storage_path(temp_dir)
+  vim.fn.mkdir(state_dir, "p")
+  assert_eq(vim.fn.writefile({ vim.json.encode({
+    schema_version = 1,
     root = temp_dir,
-    name = "Duplicate Name",
-    transient = false,
-    filter_enabled = false,
-    frames = { { file = "a.lua", line = 1 } },
-  })
-  local sess_2 = sessions.create({
-    id = "id_beta",
-    root = temp_dir,
-    name = "Duplicate Name",
-    transient = false,
-    filter_enabled = false,
-    frames = { { file = "b.lua", line = 2 } },
-  })
-  local saved_list = { sess_1, sess_2 }
-  sessions.save(temp_dir, saved_list)
+    sessions = {
+      { name = "Duplicate Name", frames = { { file = "a.lua", line = 1 } } },
+      { name = "Duplicate Name", frames = { { file = "b.lua", line = 2 } } },
+    },
+  }) }, path), 0)
 
-  -- Toggle filter on sess_1 (id_alpha)
-  session_actions.toggle_filter(sess_1, saved_list, unwind.config)
-
-  -- sess_1 must have filter_enabled = true; sess_2 must remain false despite having the same name
-  assert_eq(sess_1.filter_enabled, true, "sess_1 filter toggled to true")
-  assert_eq(sess_2.filter_enabled, false, "sess_2 filter remained false because ID differs")
-
-  -- Test legacy sessions without ID: fallback to matching name
-  local legacy_saved = {
-    { name = "Legacy A", filter_enabled = false, saved = true, root = temp_dir, raw_frames = { { file = "l.lua", line = 1 } } }
-  }
-  local legacy_target = { name = "Legacy A", filter_enabled = false, saved = true, root = temp_dir, raw_frames = { { file = "l.lua", line = 1 } } }
-  session_actions.toggle_filter(legacy_target, legacy_saved, unwind.config)
-  assert_eq(legacy_target.filter_enabled, true, "legacy target toggled")
-  assert_eq(legacy_saved[1].filter_enabled, true, "legacy saved matched by name fallback")
-
-  pcall(vim.fn.delete, temp_dir, "rf")
-  unwind.clear()
+  local saved_list = sessions.load(temp_dir)
+  local first, second = saved_list[1], saved_list[2]
+  assert_true(first.id ~= second.id)
+  assert_eq(first.name, "Duplicate Name")
+  assert_eq(second.name, "Duplicate Name (2)")
+  session_actions.toggle_filter(first, saved_list, unwind.config)
+  assert_eq(first.filter_enabled, true)
+  assert_eq(second.filter_enabled, false)
+  local reloaded = sessions.load(temp_dir)
+  assert_eq(reloaded[1].filter_enabled, true)
+  assert_eq(reloaded[2].filter_enabled, false)
 end
 
 isolated.cleanup()

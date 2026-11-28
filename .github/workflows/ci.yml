@@ -8,22 +8,20 @@ on:
 
 jobs:
   lint:
-    name: Lint & Style Check
+    name: Advisory Lua lint
+    continue-on-error: true
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Luacheck / Selene
+      - name: Install Luacheck
         run: |
           sudo apt-get update && sudo apt-get install -y luarocks
-          sudo luarocks install luacheck || true
+          sudo luarocks install luacheck
 
-      - name: Run Luacheck (if available)
-        run: |
-          if command -v luacheck >/dev/null 2>&1; then
-            luacheck lua/ tests/ --std max+busted --no-color || true
-          fi
+      - name: Run Luacheck
+        run: luacheck lua/ tests/ --std max+busted --globals vim --no-color
 
   test:
     name: Test Suite (Neovim ${{ matrix.neovim_version }} - ${{ matrix.os }})

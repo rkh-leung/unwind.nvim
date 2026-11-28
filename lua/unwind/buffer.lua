@@ -552,12 +552,13 @@ local function parse_manual_buffer_line(line, trimmed, session, config)
 
   -- Simple file:line pattern fallback
   local file_cand, line_cand = clean_trimmed:match("^([%w_%-./\\]+%.%w+):(%d+)$")
-  if file_cand and line_cand then
+  local line_number = tonumber(line_cand)
+  if file_cand and line_number and line_number >= 1 and line_number < math.huge then
     return {
       {
         path = file_cand,
         file = file_cand,
-        line = tonumber(line_cand) or 1,
+        line = line_number,
         col = 1,
         origin = "manual",
       },
@@ -901,7 +902,7 @@ function M.setup_keymaps(buf)
   end, true)
 
   bind("r", "r", "Refresh sources and checkout information", function()
-    require("unwind").refresh_availability()
+    require("unwind").refresh_availability(true)
   end)
 
   bind("g?", "g?", "Show selected frame's recorded location and checkout", function()
@@ -910,7 +911,7 @@ function M.setup_keymaps(buf)
 
   bind("E", "E", "Export session to Markdown", function()
     local s = get_active_session()
-    require("unwind").export(s)
+    require("unwind").export(s, nil, true)
   end)
 
   bind({ "/", "<leader>f" }, "/ or <leader>f", "Search frames", function()

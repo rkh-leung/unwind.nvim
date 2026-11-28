@@ -2,13 +2,13 @@
 
 ## Executive Summary
 
-`unwind.nvim` is a lightweight, standalone Neovim plugin designed for Neovim >= 0.10. It establishes the **debugging session as a mutable ordered list of source locations** as its primary abstraction. A stacktrace is only one mechanism to initialize or populate that list; developers can also build debugging paths interactively from cursor locations using Tree-sitter resolution (`:UnwindAdd`), reorder steps (`J` / `K`), replace outdated frames (`e`), and save named sessions across Neovim restarts.
+`unwind.nvim` is a lightweight, standalone Neovim plugin designed for Neovim >= 0.10. It establishes the **debugging session as a mutable ordered list of source locations** as its primary abstraction. A stacktrace is only one mechanism to initialize or populate that list; developers can also build debugging paths interactively from cursor locations using Tree-sitter resolution (`:UnwindAdd`), stage steps with native Vim edits and commit them with `=` or `:w`, replace outdated frames (`e`), and save named sessions across Neovim restarts.
 
 Debugging sessions are managed via a persistent session manager (`<leader>w`), inspected with an editable Yazi-style persistent right vertical split sidebar (`sidebar.lua`), and projected as inline virtual line (`virt_lines`) telemetry at fault locations.
 
 Two saved sessions can be selected for a read-only comparison. The report shows where their ordered paths diverge and uses recorded checkout metadata and source fingerprints to explain differences.
 
-The plugin requires zero external binary dependencies for core Unwind (no external Rust, Go, or Python binaries, and no RPC servers). All parsing, session persistence, Tree-sitter AST resolution, and telemetry injection run in-process via LuaJIT with minimal overhead. Optional language source enrichment (e.g. Ruby gems and stdlib resolution) optionally queries the project's local language runtime once to discover exact installed library paths.
+The plugin requires zero external binary dependencies for core Unwind (no external Rust, Go, or Python binaries, and no RPC servers). Interactive imports, session persistence, and Tree-sitter source checks run in-process. Checkout provenance uses Git when available, and integrations can request a separate Neovim parser worker. Optional language source enrichment (e.g. Ruby gems and stdlib resolution) optionally queries the project's local language runtime once to discover exact installed library paths.
 
 ---
 
@@ -172,13 +172,13 @@ Key invariants & responsibilities:
 - **Storage Scope**: Sessions are persisted per project root in `stdpath("state")/unwind/<sha256(root)>.json`.
 - **Stable Debugging Facts Only**: Persists session identity, timestamps, filter state, optional session note, runtime SHA, and per-repository checkout baselines. Frames retain their recorded coordinates, method, origin, and optional annotation, checkout override, line and method fingerprints, and the first recorded location. Verified shifts appear as live previews and sync persists them together with any staged trace edits. Runtime buffer and window IDs, extmarks, availability, and active indices are rebuilt in memory.
 - **Transactional Persistence**: `save_working()`, `rename()`, `delete()`, and frame deletion perform in-memory rollback if disk write fails.
-- **Atomic File Writes**: Serializes payload to `<filepath>.tmp.<hrtime>`, verifies return values of both `write()` and `flush()`, and renames atomically over the target state file.
+- **Atomic File Writes and Conflicts**. Validates the snapshot before saving, checks for concurrent changes under a project lock, and atomically replaces the file. The [architecture guide](ARCHITECTURE.md) describes recovery across writers and legacy state.
 
 ### 2.4 Call-Trace Sidebar (`lua/unwind/sidebar.lua`)
 - **Persistent Pane**: Renders active call frames in trace order inside a reusable right vertical split (`unwind://sidebar`).
 - **Missing File Highlighting**: Missing frames are highlighted red (`UnwindSidebarMissing`), including active missing frames.
-- **Always-Reserved Footer**: Reserves a footer row on initial render so subsequent session activations reliably update `1/N file:line`.
-- **Safe Row Actions**: Keymaps `<CR>` and `d` enforce upper-bound validation against `#session.frames`, preventing jumps on blank or footer rows.
+- **Window chrome**. The winbar and statusline carry the title, active frame, and shortcut hints. Each trace row can be edited with normal Vim commands.
+- **Row actions**. Use Enter to open a frame. Stage a deletion with `dd` and review the change with `=` or `:w`.
 - **Fallback Split**: If the user closes all other windows leaving only the sidebar, `ensure_source_window()` opens a normal split window before navigating.
 
 ### 2.5 Pure Lua Parsing & Normalization (`lua/unwind/parser.lua`)
@@ -195,10 +195,7 @@ Processes text line-by-line across Raygun/.NET, Java, Rust, Node.js/V8, Python, 
 - Input scratchpad (`ui.open_input`) enables direct pasting of trace text with `<C-s>` / `:w` submission.
 
 ### 2.7 Multi-Tiered Path Resolvers (`lua/unwind/resolvers/`)
-- **Resolver Pipeline (`resolvers/init.lua`)**:
-  1. Workspace resolver: verifies filesystem paths and relative paths inside project root, with container prefix stripping (`/app/`, `/var/task/`).
-  2. Configured `path_mappings`: user overrides applied longest prefix first.
-  3. Language resolvers: detects runtime environments and locates external packages and standard libraries.
+- **Import and refresh resolution**. `parser.resolve_and_normalize_path` checks configured mappings first, then direct paths, loaded buffers, Ruby sources, stripped deployment paths, and sibling repositories. Relative checks use the session root.
 - **Ruby Resolver (`resolvers/ruby/`)**:
   - `environment.lua`: Version discovery across `.ruby-version`, `.tool-versions`, `mise.toml`, `.mise.toml`, and `Gemfile`.
   - `managers/`: Non-shell filesystem inspection for `rbenv`, `asdf`, `mise`, `chruby`, `rvm`, and system Ruby.
@@ -213,7 +210,7 @@ Processes text line-by-line across Raygun/.NET, Java, Rust, Node.js/V8, Python, 
 
 The session manager and `:UnwindCompare` use `vim.ui.select` to choose a baseline and a comparison from a single project's persisted sessions. Comparison reads a snapshot of each full committed sequence. Runtime frame UIDs and the sidebar filter play no role in matching.
 
-Matching uses the repository path, recorded coordinates, origin, and known method or column hints. The ordered alignment retains repeat occurrences. Additions and removals, source discrepancies, and checkout changes appear in a read-only split. The report shows the first difference with surrounding rows and a separate first imported sequence difference. That summary skips manual steps. The active session, staged edits, and saved sessions remain intact.
+Matching uses the repository path, recorded coordinates, origin, and known method or column hints. The ordered alignment retains repeat occurrences. Additions and removals, source discrepancies, and checkout changes appear in a read-only split. Its header shows recorded runtime revisions and primary checkouts. The report shows the first difference with surrounding rows and a separate first imported sequence difference. That summary skips manual steps. The active session, staged edits, and saved sessions remain intact.
 
 ## 3. Configuration & Keybindings
 

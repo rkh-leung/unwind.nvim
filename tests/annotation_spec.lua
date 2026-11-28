@@ -117,15 +117,13 @@ do
   pcall(os.remove, storage_file)
 end
 
-print("--> [Annotation Spec 3] Preserving notes across frame reorder (J/K) and frame replacement (e)...")
+print("--> [Annotation Spec 3] Preserving notes across frame reorder and replacement...")
 do
   local f1 = { file = "tests/fixtures/dummy.txt", line = 1, col = 1, method = "m1", origin = "manual", note = "Note for F1" }
   local f2 = { file = "tests/fixtures/dummy.txt", line = 1, col = 1, method = "m2", origin = "manual", note = "Note for F2" }
   local s = sessions.create({
     root = test_root,
-    name = "Reorder Test",
     frames = { f1, f2 },
-    transient = false,
   })
 
   -- Move frame 1 to 2
@@ -149,6 +147,7 @@ do
   vim.api.nvim_win_set_cursor(0, { 1, 0 })
 
   unwind.replace_frame_in_session(s, 2)
+  assert_eq(s.raw_frames[2].resolved_path, (vim.uv or vim.loop).fs_realpath(dummy_file), "replacement moved to the cursor's file")
   assert_eq(s.raw_frames[2].note, "Note for F1", "replacing frame preserved existing note")
 
   pcall(os.remove, dummy_file)

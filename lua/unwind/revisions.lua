@@ -18,6 +18,26 @@ function M.trace_runtime_sha(text)
   return sha
 end
 
+function M.prefetch(session, complete, capturing)
+  local directories, seen = {}, {}
+  local function add(path)
+    if path and not seen[path] then
+      seen[path] = true
+      directories[#directories + 1] = path
+    end
+  end
+  add(capturing and session.root or session.primary_repo)
+  for _, frame in ipairs(session.raw_frames or {}) do
+    if capturing then
+      local file = frame.resolved_path
+      if file and frame.navigable then add(vim.fs.dirname(file)) end
+    elseif frame.checkout then
+      add(frame.checkout.repo)
+    end
+  end
+  return git.prefetch(directories, complete)
+end
+
 function M.capture_primary(session, ctx)
   local root = git.root(session.root, ctx)
   local repo = root and git.repository(root, ctx)
@@ -35,8 +55,10 @@ function M.capture(session, frame, ctx)
   if frame.navigable == false and next(ctx.modified) == nil then return nil, true end
   if not path_util.is_absolute(file) then file = session.root .. "/" .. file end
   local path = git.cached_path(file, ctx)
+  if ctx.track_buffer then ctx.track_buffer(ctx.buffers[path]) end
   local unsaved = ctx.modified[path] == true
-  if (frame.navigable == false or not path_util.is_file(path, ctx.stat)) and not unsaved then
+  local stat = git.source_stat(path, ctx)
+  if (frame.navigable == false or not stat or stat.type ~= "file") and not unsaved then
     return nil, true
   end
 
@@ -98,12 +120,14 @@ function M.check(session, frame, ctx)
 
   local target = source_path(session, frame, ctx)
   if not target then return status end
+  if ctx.track_buffer then ctx.track_buffer(ctx.buffers[target]) end
   if frame.method_anchor and target ~= frame.method_anchor.path then
     status.stale, status.reason = true, "The recorded method's source path changed."
     return status
   end
   local from_buffer = not ctx.disk_only and ctx.modified[target]
-  if not (from_buffer or path_util.is_file(target, ctx.stat)) then
+  local stat = git.source_stat(target, ctx)
+  if not (from_buffer or (stat and stat.type == "file")) then
     status.reason = "Recorded source is unavailable."
     status.stale = frame.source_anchor ~= nil or (capture and capture.repo ~= nil)
   elseif frame.source_anchor then
@@ -136,18 +160,29 @@ end
 
 function M.refresh_source(session, path)
   path = git.path(path)
-  local ctx
+  local ctx, changed
+  local function source_context()
+    if not ctx then
+      ctx = git.context()
+      ctx.source_only = true
+    end
+    return ctx
+  end
+
   for _, frame in ipairs(session.raw_frames or {}) do
-    if frame.method_anchor and frame.method_anchor.path == path then
-      if not ctx then
-        ctx = git.context()
-        ctx.source_only = true
+    if frame.checkout or frame.source_anchor then
+      local checkout = frame.checkout
+      local recorded_path = (frame.method_anchor and frame.method_anchor.path)
+        or (checkout and checkout.repo and (checkout.repo .. "/" .. checkout.path))
+        or (frame.location_status and frame.location_status.source_path)
+      if (recorded_path or source_path(session, frame, source_context())) == path then
+        frame.location_status = M.check(session, frame, source_context())
+        changed = true
       end
-      frame.location_status = M.check(session, frame, ctx)
     end
   end
-  if ctx then M.count_stale(session) end
-  return ctx ~= nil
+  if changed then M.count_stale(session) end
+  return changed == true
 end
 
 function M.sync_shift(session, frame, preview, ctx)
@@ -203,12 +238,13 @@ function M.primary_status(session, ctx)
   return recorded, current, current and not git.same_revision(recorded, current)
 end
 
-function M.refresh(session, ctx)
+function M.refresh(session, ctx, checkpoint)
   ctx = ctx or git.context()
   local _, _, primary_changed = M.primary_status(session, ctx)
   session.checkout_changed = primary_changed or false
   session.stale_locations = 0
   for _, frame in ipairs(session.raw_frames or {}) do
+    if checkpoint then checkpoint() end
     frame.location_status = (frame.checkout or frame.source_anchor) and M.check(session, frame, ctx) or nil
     if frame.location_status and frame.location_status.changed then session.checkout_changed = true end
     if M.needs_review(frame.location_status) then session.stale_locations = session.stale_locations + 1 end

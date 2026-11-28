@@ -8,19 +8,19 @@ vim.g.loaded_unwind = 1
 
 -- User Commands (using inline require("unwind") calls to preserve lazy loading)
 vim.api.nvim_create_user_command("UnwindClipboard", function()
-  require("unwind").ingest_clipboard()
+  require("unwind").ingest_clipboard(true)
 end, { desc = "Ingest stacktrace from clipboard" })
 
 vim.api.nvim_create_user_command("UnwindSelection", function(opts)
   if opts.range and opts.range > 0 then
-    require("unwind").ingest_range(opts.line1, opts.line2)
+    require("unwind").ingest_range(opts.line1, opts.line2, true)
   else
-    require("unwind").ingest_selection()
+    require("unwind").ingest_selection(true)
   end
 end, { range = true, desc = "Ingest stacktrace from visual selection" })
 
 vim.api.nvim_create_user_command("UnwindFile", function(opts)
-  require("unwind").ingest_file(opts.args)
+  require("unwind").ingest_file(opts.args, true)
 end, { nargs = 1, complete = "file", desc = "Ingest stacktrace from file" })
 
 vim.api.nvim_create_user_command("UnwindInput", function()
@@ -28,7 +28,7 @@ vim.api.nvim_create_user_command("UnwindInput", function()
 end, { desc = "Open interactive input buffer to paste/type stacktrace" })
 
 vim.api.nvim_create_user_command("Unwind", function(opts)
-  require("unwind").unwind(opts.args)
+  require("unwind").unwind(opts.args, true)
 end, { nargs = "?", complete = "file", desc = "Ingest stacktrace from file or open interactive input window" })
 
 vim.api.nvim_create_user_command("UnwindMenu", function()
@@ -68,7 +68,7 @@ vim.api.nvim_create_user_command("UnwindBuffer", function()
 end, { desc = "Open unwind buffer in current window" })
 
 vim.api.nvim_create_user_command("UnwindRefresh", function()
-  require("unwind").refresh_availability()
+  require("unwind").refresh_availability(true)
 end, { desc = "Refresh source availability and Git checkout information" })
 
 local function frame_index(args, action)
@@ -136,7 +136,7 @@ vim.api.nvim_create_user_command("UnwindExport", function(opts)
     vim.notify("Unwind: Export mode must be full or compact.", vim.log.levels.ERROR)
     return
   end
-  require("unwind").export(nil, mode ~= "" and { mode = mode } or nil)
+  require("unwind").export(nil, mode ~= "" and { mode = mode } or nil, true)
 end, {
   nargs = "?",
   complete = function(arg)

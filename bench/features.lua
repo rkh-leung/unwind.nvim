@@ -1,5 +1,6 @@
 -- Benchmarks for saved trace features. The runner supplies isolated XDG and temporary directories.
-local measure = dofile("bench/timing.lua").measure
+local timing = dofile("bench/timing.lua")
+local measure = timing.measure
 local env = require("tests.helpers.environment")
 local uv = vim.uv or vim.loop
 local api = vim.api
@@ -35,8 +36,8 @@ local function git(root, ...)
   return vim.trim(result.stdout)
 end
 
-local function workload(name, run, check, prepare, cleanup)
-  measure(name, run, { samples = 9, warmup = 1, check = check, prepare = prepare, cleanup = cleanup })
+local function workload(name, run, check, prepare, cleanup, observe)
+  measure(name, run, { samples = 9, warmup = 1, check = check, prepare = prepare, cleanup = cleanup, observe = observe })
 end
 
 local function note_workloads()
@@ -175,6 +176,29 @@ local function comparison_workloads()
   end, function(_, stats)
     assert(stats.matched == 2000 and stats.added == 2000 and stats.removed == 2000)
   end)
+
+  local function first_line(buf)
+    return api.nvim_buf_get_lines(buf, 0, 1, false)[1]
+  end
+  measure("Open interleaved 4000-frame comparison through report", function()
+    local buf = assert(compare.open(left, right))
+    local timer_during_work = false
+    vim.defer_fn(function()
+      timer_during_work = api.nvim_buf_is_valid(buf) and first_line(buf) == "Comparing saved traces…"
+    end, 1)
+    assert(vim.wait(30000, function() return first_line(buf) == "Saved trace comparison" end, 1),
+      "interleaved comparison did not finish")
+    return buf, timer_during_work
+  end, {
+    samples = 5,
+    warmup = 1,
+    check = function(buf, timer_during_work)
+      assert(timer_during_work, "comparison should service timers while alignment is in progress")
+      local text = table.concat(api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
+      assert(text:find("Aligned 2000  ·  Removed 2000  ·  Added 2000", 1, true))
+    end,
+    cleanup = function(buf) api.nvim_buf_delete(buf, { force = true }) end,
+  })
 end
 
 local function git_workloads()
@@ -220,15 +244,15 @@ local function git_workloads()
 
   vim.cmd.cd(vim.fn.fnameescape(root))
   workload("Import file and open trace with 120 tracked sources", function()
-    vim.cmd.UnwindFile(trace_path)
-    return state.current()
+    local interaction = timing.observe(function() vim.cmd.UnwindFile(trace_path) end, state.current)
+    return state.current(), interaction
   end, function(session)
     check_capture(session)
     assert(session.runtime_sha == runtime_sha and #session.frames == 120)
   end, function()
     unwind.clear()
     state.reset()
-  end)
+  end, nil, true)
   unwind.clear()
   local opened_source = vim.fn.bufnr(root .. "/source_001.lua")
   if opened_source > 0 then api.nvim_buf_delete(opened_source, { force = true }) end
@@ -267,9 +291,13 @@ local function git_workloads()
 
   workload("Load and activate saved trace after checkout change", open_baseline, check_discrepancy, reset_active)
   workload("Refresh active saved trace after checkout change", function()
-    vim.cmd.UnwindRefresh()
-    return state.current()
-  end, check_discrepancy)
+    local session = state.current()
+    local before = session.raw_frames[1].location_status
+    local interaction = timing.observe(vim.cmd.UnwindRefresh, function()
+      return session.raw_frames[1].location_status ~= before
+    end)
+    return session, interaction
+  end, check_discrepancy, nil, nil, true)
 
   local shifted_source = { "-- insertion", "local function run_1()", "  return 1", "end" }
   workload("Write one source and update the 120-frame sidebar", function()
@@ -284,7 +312,7 @@ local function git_workloads()
     write(root .. "/source_001.lua", { "local function run_1()", "  return 1", "end" })
     vim.cmd.edit(vim.fn.fnameescape(root .. "/source_001.lua"))
     vim.cmd("edit!")
-    vim.cmd.UnwindRefresh()
+    unwind.refresh_availability()
     assert(not state.current().raw_frames[1].location_status.line)
     api.nvim_buf_set_lines(0, 0, -1, false, shifted_source)
   end)
@@ -332,7 +360,12 @@ local function git_workloads()
   vim.ui.select = function(items, _, on_choice) on_choice(items[1]) end
   workload("Compare command, saved session load through report split", function()
     vim.cmd.UnwindCompare()
-    return api.nvim_get_current_win()
+    local win = api.nvim_get_current_win()
+    local buf = api.nvim_win_get_buf(win)
+    assert(vim.wait(5000, function()
+      return api.nvim_buf_get_lines(buf, 0, 1, false)[1] == "Saved trace comparison"
+    end, 1))
+    return win
   end, function(win)
     local buf = api.nvim_win_get_buf(win)
     assert(vim.bo[buf].filetype == "unwindcompare" and not vim.bo[buf].modifiable)
@@ -342,15 +375,18 @@ local function git_workloads()
   vim.ui.select = select_original
 
   workload("Full export command, 120 files with checkout telemetry", function()
-    vim.cmd.UnwindExport("full")
-    return api.nvim_get_current_buf()
+    local original = api.nvim_get_current_buf()
+    local interaction = timing.observe(function() vim.cmd.UnwindExport("full") end, function()
+      return api.nvim_get_current_buf() ~= original
+    end)
+    return api.nvim_get_current_buf(), interaction
   end, function(buf)
     local text = table.concat(api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
     assert(text:find("Frames included: 120", 1, true) and text:find("Current line: 3 (unchanged method)", 1, true))
     assert(text:find(base.note, 1, true))
   end, nil, function(buf)
     api.nvim_buf_delete(buf, { force = true })
-  end)
+  end, true)
 
   -- Also exercise many changed local files, a rename, and a deleted line.
   for i = 2, 10 do

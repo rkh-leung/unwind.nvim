@@ -39,23 +39,18 @@ function M.compile_path_mappings(mappings)
   return path_util.compile_mappings(mappings)
 end
 
---- Index exact paths once per resolution batch, including names relative to the editor directory.
+--- Index exact absolute buffer paths once per resolution batch.
 local function loaded_file_paths(opts)
   if opts.loaded_file_paths then
     return opts.loaded_file_paths
   end
 
   local paths = {}
-  local cwd_prefix = path_util.comparison_key(canonicalize_lexical(vim.fn.getcwd())):gsub("/$", "") .. "/"
   for _, buf in ipairs(vim.api.nvim_list_bufs()) do
     if vim.api.nvim_buf_is_loaded(buf) then
       local name = vim.api.nvim_buf_get_name(buf)
       if name ~= "" then
-        local path = path_util.comparison_key(canonicalize_lexical(name))
-        paths[path] = true
-        if path:sub(1, #cwd_prefix) == cwd_prefix then
-          paths[path:sub(#cwd_prefix + 1)] = true
-        end
+        paths[path_util.comparison_key(canonicalize_lexical(name))] = true
       end
     end
   end
@@ -202,7 +197,7 @@ function M.resolve_and_normalize_path(raw_path, opts)
         if candidate:sub(1, 1) ~= "/" and not candidate:match("^%a:[/\\]") then
           resolved = canonicalize_lexical(root .. candidate)
         end
-        local exists = file_exists(candidate) or file_exists(resolved)
+        local exists = file_exists(resolved)
         return store_cache(candidate, resolved, exists, nil)
       end
     end
@@ -215,9 +210,8 @@ function M.resolve_and_normalize_path(raw_path, opts)
 
   if is_in_root then
     local rel = normalized:sub(#root + 1)
-    if file_exists(normalized) or file_exists(root .. rel) or file_exists(rel) then
-      local abs = file_exists(normalized) and normalized or canonicalize_lexical(root .. rel)
-      return store_cache(rel, abs, true, nil)
+    if file_exists(normalized) then
+      return store_cache(rel, normalized, true, nil)
     end
   end
 
@@ -226,21 +220,16 @@ function M.resolve_and_normalize_path(raw_path, opts)
   if normalized:sub(1, 1) ~= "/" and not normalized:match("^%a:[/\\]") then
     abs_norm = canonicalize_lexical(root .. normalized)
   end
-  if file_exists(raw_path) or file_exists(normalized) or file_exists(abs_norm) then
-    local abs = file_exists(raw_path) and canonicalize_lexical(raw_path)
-      or (file_exists(abs_norm) and abs_norm or normalized)
-    if abs:sub(1, 1) ~= "/" and not abs:match("^%a:[/\\]") then
-      abs = canonicalize_lexical(root .. abs)
-    end
+  if file_exists(abs_norm) then
     local display = normalized
     if is_in_root then
       display = normalized:sub(#root + 1)
     end
-    return store_cache(display, abs, true, nil)
+    return store_cache(display, abs_norm, true, nil)
   end
 
   local loaded_paths = loaded_file_paths(opts)
-  if loaded_paths[path_util.comparison_key(normalized)] or loaded_paths[path_util.comparison_key(abs_norm)] then
+  if loaded_paths[path_util.comparison_key(abs_norm)] then
     local display = normalized
     if is_in_root then
       display = normalized:sub(#root + 1)
@@ -293,7 +282,7 @@ function M.resolve_and_normalize_path(raw_path, opts)
 
       if stripped_segments_count >= 2 or orig_segments_count <= 2 then
         local abs_candidate = canonicalize_lexical(root .. stripped)
-        if file_exists(stripped) or file_exists(abs_candidate) then
+        if file_exists(abs_candidate) then
           return store_cache(stripped, abs_candidate, true, nil)
         end
       end
@@ -315,7 +304,7 @@ function M.resolve_and_normalize_path(raw_path, opts)
       local sub_path = table.concat(segments, "/", i)
       local abs_candidate = canonicalize_lexical(root .. sub_path)
 
-      if file_exists(sub_path) or file_exists(abs_candidate) then
+      if file_exists(abs_candidate) then
         return store_cache(sub_path, abs_candidate, true, nil)
       end
     end
@@ -728,7 +717,9 @@ function M.parse(text, opts)
           end
         end
 
-        if matched_frame then
+        if matched_frame and matched_frame.line >= 1 and matched_frame.line < math.huge
+          and matched_frame.col >= 1 and matched_frame.col < math.huge
+        then
           matched_frame.raw_line = line
           matched_frame.path = matched_frame.file
           matched_frame.method = matched_frame.method or ""

@@ -27,6 +27,9 @@ trap 'exit 143' TERM
 
 cd "${REPO_ROOT}"
 
+revision="$(git -c core.fsmonitor=false describe --always --dirty 2>/dev/null || printf unknown)"
+printf 'Revision %s · %s\n' "${revision}" "$(uname -sm)"
+
 for suite in "${SUITES[@]}"; do
   (
     root="${TEMP_ISOLATED_DIR}/${suite}"

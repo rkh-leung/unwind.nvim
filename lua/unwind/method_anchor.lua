@@ -45,7 +45,7 @@ local function source_index(file, ctx, from_buffer)
     if vim.api.nvim_buf_get_offset(buf, vim.api.nvim_buf_line_count(buf)) > max_bytes then return end
     lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
   else
-    local stat = (vim.uv or vim.loop).fs_stat(file)
+    local stat = git.source_stat(file, ctx)
     if not stat or stat.size > max_bytes then return end
     lines = git.disk_lines(file, ctx)
   end

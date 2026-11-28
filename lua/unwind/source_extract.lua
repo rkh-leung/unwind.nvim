@@ -47,13 +47,28 @@ function M.detect_parser_lang(path, buf)
   return vim.treesitter.language.get_lang(lang) or lang
 end
 
+local function index_loaded_buffers()
+  local buffers = {}
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_is_loaded(buf) then
+      local name = vim.api.nvim_buf_get_name(buf)
+      if name ~= "" then
+        local path = path_util.real_path(name)
+        if not buffers[path] then buffers[path] = buf end
+      end
+    end
+  end
+  return buffers
+end
+
 --- Read source lines and metadata without modifying editor window/buffer state.
 --- Uses loaded Neovim buffer (including unsaved modifications) if one exists for the canonical path;
 --- otherwise reads cleanly from disk.
 ---@param abs_path string
 ---@param disk_only? boolean
+---@param ctx? table Extraction context
 ---@return { lines: string[], source_type: string, is_modified: boolean }|nil
-function M.read_source(abs_path, disk_only)
+function M.read_source(abs_path, disk_only, ctx)
   if not abs_path or abs_path == "" then
     return nil
   end
@@ -61,24 +76,15 @@ function M.read_source(abs_path, disk_only)
   local norm_path = vim.fs.normalize(abs_path, { expand_env = false })
   local real_path = path_util.real_path(norm_path)
 
-  -- Check if there is an existing loaded Neovim buffer
-  local target_bufnr = nil
+  local target_bufnr
   if not disk_only then
-    for _, b in ipairs(vim.api.nvim_list_bufs()) do
-      if vim.api.nvim_buf_is_valid(b) and vim.api.nvim_buf_is_loaded(b) then
-        local bname = vim.fs.normalize(vim.api.nvim_buf_get_name(b), { expand_env = false })
-        if bname ~= "" then
-          local real_bname = path_util.real_path(bname)
-          if real_bname == real_path or bname == norm_path then
-            target_bufnr = b
-            break
-          end
-        end
-      end
-    end
+    local buffers = ctx and ctx.buffers or index_loaded_buffers()
+    if ctx then ctx.buffers = buffers end
+    target_bufnr = buffers[real_path]
   end
 
-  if target_bufnr then
+  if target_bufnr and vim.api.nvim_buf_is_loaded(target_bufnr) then
+    if ctx and ctx.track_buffer then ctx.track_buffer(target_bufnr) end
     local is_mod = vim.bo[target_bufnr].modified
     local lines = vim.api.nvim_buf_get_lines(target_bufnr, 0, -1, false)
     return {
@@ -244,7 +250,7 @@ function M.extract(abs_path, target_line, opts, ctx)
   end
 
   if not file_entry then
-    local src = M.read_source(abs_path, opts.disk_only)
+    local src = M.read_source(abs_path, opts.disk_only, ctx)
     if not src then
       if ctx and ctx.sources then
         ctx.sources[cache_key] = false
@@ -355,7 +361,7 @@ function M.extract(abs_path, target_line, opts, ctx)
         enclosing_method_found = true
         local s_row, s_col, e_row, e_col = func_node:range()
         local method_cache_key = string.format("%s:%d:%d:%d:%d:%s",
-          abs_path, s_row, s_col, e_row, e_col, opts.signature_only and "signature" or "method")
+          cache_key, s_row, s_col, e_row, e_col, opts.signature_only and "signature" or "method")
         if ctx and ctx.methods and ctx.methods[method_cache_key] then
           extracted = ctx.methods[method_cache_key]
         else
@@ -364,28 +370,23 @@ function M.extract(abs_path, target_line, opts, ctx)
           if opts.signature_only then
             code = extract_signature(func_node, lang_to_use, scratch_buf)
           else
-            code = table.concat(vim.api.nvim_buf_get_lines(scratch_buf, s_row, end_exclusive, false), "\n")
+            local last_row, last_col = e_row, e_col
+            if e_col == 0 and e_row > s_row then
+              last_row, last_col = e_row - 1, #lines[e_row]
+            end
+            code = table.concat(vim.api.nvim_buf_get_text(scratch_buf, s_row, s_col, last_row, last_col, {}), "\n")
           end
-          local extracted_name = location.get_function_name(lang_to_use, func_node, scratch_buf) or method_hint or "anonymous"
-
-          local warning = nil
-          if M.methods_disagree(method_hint, extracted_name) then
-            warning = string.format("Extracted method '%s' differs from trace method '%s'", extracted_name, method_hint)
-          end
-
           if code and code ~= "" then
             extracted = {
               kind = opts.signature_only and "signature" or "method",
-              name = extracted_name,
+              name = location.get_function_name(lang_to_use, func_node, scratch_buf),
               code = code,
               lang = fence_lang,
               start_line = s_row + 1,
               end_line = end_exclusive,
-              trace_line = target_line,
               source_type = file_entry.source_type,
               incomplete = false,
-              warning = warning,
-              source_id = opts.signature_only and method_cache_key or nil,
+              source_id = method_cache_key,
             }
             if ctx and ctx.methods then
               ctx.methods[method_cache_key] = extracted
@@ -400,7 +401,14 @@ function M.extract(abs_path, target_line, opts, ctx)
     end
 
   if extracted then
-    return extracted
+    local result = vim.tbl_extend("force", {}, extracted, {
+      name = extracted.name or method_hint or "anonymous",
+      trace_line = target_line,
+    })
+    if M.methods_disagree(method_hint, result.name) then
+      result.warning = string.format("Extracted method '%s' differs from trace method '%s'", result.name, method_hint)
+    end
+    return result
   end
 
   local failure

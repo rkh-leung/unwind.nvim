@@ -148,19 +148,13 @@ function M.detect_ruby_executable(root, version)
   return nil
 end
 
---- Probes a Ruby executable by executing a single in-process command:
----   ruby -rrubygems -rjson -e 'puts JSON.dump(...)'
---- Returns environment details:
----   ruby_version, ruby_api_version, gem_dir, gem_paths, rubylibdir, archdir, sitelibdir, vendorlibdir
----@param ruby_bin string
----@return table?
-function M.probe_ruby(ruby_bin)
+local function probe_command(ruby_bin)
   if not ruby_bin or vim.fn.executable(ruby_bin) ~= 1 then
     return nil
   end
 
   -- Compact Ruby snippet to output JSON
-  local probe_cmd = {
+  return {
     ruby_bin,
     "-rrubygems",
     "-rjson",
@@ -176,12 +170,10 @@ function M.probe_ruby(ruby_bin)
       'vendorlibdir: RbConfig::CONFIG["vendorlibdir"]' ..
     '})'
   }
+end
 
-  local res = vim.fn.system(probe_cmd)
-  if vim.v.shell_error ~= 0 or not res or res == "" then
-    return nil
-  end
-
+local function decode_probe(res)
+  if not res or res == "" then return end
   local ok, data = pcall(vim.json.decode, res)
   if not ok or type(data) ~= "table" then
     return nil
@@ -209,6 +201,44 @@ function M.probe_ruby(ruby_bin)
   }
 end
 
+--- Probe Ruby synchronously for callers that need a resolved path immediately.
+function M.probe_ruby(ruby_bin)
+  local command = probe_command(ruby_bin)
+  if not command then return end
+  local stdout = vim.fn.system(command)
+  if vim.v.shell_error == 0 then return decode_probe(stdout) end
+end
+
+local function build_environment(root, version, executable, probe)
+  if not probe then return end
+  probe.root = root
+  probe.manager = executable.manager
+  probe.ruby_bin = executable.ruby_bin
+  probe.discovered_version = version.version
+  probe.version_source = version.source
+  return probe
+end
+
+--- Collect a fresh environment without changing the cache while a refresh is pending.
+function M.read_async(root, callback)
+  root = vim.fs.normalize(root)
+  local version = M.discover_ruby_version(root)
+  local executable = M.detect_ruby_executable(root, version.version)
+  local command = executable and probe_command(executable.ruby_bin)
+  if not command then
+    callback()
+    return
+  end
+  local ok, process = pcall(vim.system, command, { text = true, timeout = 10000 }, vim.schedule_wrap(function(result)
+    callback(result.code == 0 and build_environment(root, version, executable, decode_probe(result.stdout)) or nil)
+  end))
+  if not ok then
+    callback()
+    return
+  end
+  return process
+end
+
 --- Get or load the Ruby environment for a project root (cached)
 --- Uses `false` as negative-cache sentinel to prevent repeated failed discovery
 ---@param root string
@@ -230,29 +260,8 @@ function M.get_environment(root, force_reload)
     return nil
   end
 
-  local probe = M.probe_ruby(exec_info.ruby_bin)
-  if not probe then
-    M.env_cache[root] = false
-    return nil
-  end
-
-  local env = {
-    root = root,
-    manager = exec_info.manager,
-    ruby_bin = exec_info.ruby_bin,
-    discovered_version = ver_info.version,
-    version_source = ver_info.source,
-    ruby_version = probe.ruby_version,
-    ruby_api_version = probe.ruby_api_version,
-    gem_dir = probe.gem_dir,
-    gem_paths = probe.gem_paths,
-    rubylibdir = probe.rubylibdir,
-    archdir = probe.archdir,
-    sitelibdir = probe.sitelibdir,
-    vendorlibdir = probe.vendorlibdir,
-  }
-
-  M.env_cache[root] = env
+  local env = build_environment(root, ver_info, exec_info, M.probe_ruby(exec_info.ruby_bin))
+  M.env_cache[root] = env or false
   return env
 end
 

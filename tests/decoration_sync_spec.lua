@@ -271,6 +271,30 @@ do
   unwind.clear()
 end
 
+print("--> Quickfix rechecks line-only frames after external changes and source writes")
+do
+  unwind.clear()
+  local path = test_root .. "/line-only.txt"
+  assert_eq(vim.fn.writefile({ "recorded", "next" }, path), 0)
+  local s = unwind.ingest(path .. ":1")
+  assert_true(s.raw_frames[1].source_anchor and not s.raw_frames[1].method_anchor)
+  unwind.open_sidebar()
+  vim.api.nvim_buf_set_lines(0, 0, 1, false, { "changed in buffer" })
+  vim.cmd.write()
+  assert_true(s.raw_frames[1].location_status.stale)
+  vim.cmd.UnwindQuickfix()
+  local item = vim.fn.getqflist()[1]
+  assert_eq(item.valid, 0)
+  assert_true(item.text:find("[STALE]", 1, true))
+  vim.cmd.cclose()
+
+  assert_eq(vim.fn.writefile({ "recorded", "next" }, path), 0)
+  vim.cmd.UnwindQuickfix()
+  assert_eq(vim.fn.getqflist()[1].valid, 1)
+  vim.cmd.cclose()
+  unwind.clear()
+end
+
 isolated.cleanup()
 test_env.cleanup_all()
 

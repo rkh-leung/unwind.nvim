@@ -1,4 +1,4 @@
-# Upcoming feature checklist
+# Shipped feature checklist
 
 The full export and saved trace comparison use complete committed debugging paths.
 

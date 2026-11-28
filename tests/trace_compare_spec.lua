@@ -138,6 +138,9 @@ local report_buf = api.nvim_get_current_buf()
 assert(report_buf ~= sidebar_buf and not api.nvim_buf_is_valid(menu_buf))
 assert(not vim.bo[report_buf].modifiable and vim.bo[report_buf].readonly and not vim.bo[report_buf].buflisted)
 assert(#api.nvim_tabpage_list_wins(0) == original_windows + 1)
+assert(vim.wait(5000, function()
+  return api.nvim_buf_get_lines(report_buf, 0, 1, false)[1] == "Saved trace comparison"
+end))
 local text = table.concat(api.nvim_buf_get_lines(report_buf, 0, -1, false), "\n")
 has(text, "Baseline (B)    Baseline session  (6 frames)")
 has(text, "Comparison (C)  Follow-up session  (6 frames)")
@@ -197,6 +200,39 @@ vim.system = function() error("comparison should use persisted snapshots only") 
 local _, snapshot = compare.build(disk[1], disk[2])
 vim.system = real_system
 assert(snapshot.matched == 1 and snapshot.checkout == 1 and snapshot.added == 5 and snapshot.removed == 5)
+print("--> Comparison shows recorded session provenance even if all frame locations match")
+local left = {
+  name = "Left", root = root, primary_repo = root, checkout_revisions = { [root] = { sha = base_sha } },
+  runtime_sha = string.rep("a", 40), raw_frames = { { file = "missing.lua", line = 1 } },
+}
+local right = vim.deepcopy(left)
+right.name = "Right"
+right.checkout_revisions[root].sha = follow_sha
+right.runtime_sha = string.rep("b", 40)
+local lines, stats = compare.build(left, right)
+assert(stats.matched == 1 and stats.checkout == 0)
+local provenance = table.concat(lines, "\n")
+has(provenance, "Recorded primary checkout (B / C)  " .. base_sha .. " (detached HEAD) / " .. follow_sha .. " (detached HEAD)")
+has(provenance, "Recorded runtime revision (B / C)  " .. left.runtime_sha .. " / " .. right.runtime_sha)
+
+print("--> Interleaved comparison yields to the event loop and closes while still working")
+local paths = { "a.lua", "b.lua", "c.lua", "d.lua" }
+for index = 1, 4000 do
+  local path = paths[index % 2 + (index <= 2000 and 1 or 3)]
+  left.raw_frames[index] = { file = path, line = 1 }
+  right.raw_frames[(index + 1999) % 4000 + 1] = { file = path, line = 1 }
+end
+local pending = compare.open(left, right)
+assert(api.nvim_buf_get_lines(pending, 0, 1, false)[1] == "Comparing saved traces…")
+local timer_fired = false
+vim.defer_fn(function()
+  timer_fired = true
+  assert(api.nvim_buf_get_lines(pending, 0, 1, false)[1] == "Comparing saved traces…")
+  vim.cmd("normal q")
+end, 5)
+assert(vim.wait(5000, function() return timer_fired and not api.nvim_buf_is_valid(pending) end))
+assert(vim.wait(5000, function() return api.nvim_get_current_buf() ~= pending end))
+
 vim.bo[sidebar_buf].modified = false
 ui.close()
 unwind.clear()

@@ -168,4 +168,33 @@ do
   unwind.clear()
 end
 
+print("--> Picker actions retain frame identity across reorder, deletion, and session change")
+do
+  local s = unwind.ingest("picker-a.lua:1\npicker-b.lua:1\npicker-c.lua:1")
+  local items, actions
+  unwind.search({ picker = function(results, handlers) items, actions = results, handlers end })
+  local selected = items[2]
+  unwind.move_frame_in_session(s, 2, 3)
+  actions.jump(selected)
+  assert_eq(s.frames[s.active_index].uid, selected.uid, "delayed jump follows the frame identity")
+  local ui = require("unwind.ui")
+  local prompt = ui.prompt_input
+  ui.prompt_input = function(_, _, submit) submit("Selected frame note") end
+  actions.annotate(selected)
+  ui.prompt_input = prompt
+  assert_eq(s.raw_frames[3].note, "Selected frame note")
+  assert_eq(s.raw_frames[2].note, nil)
+
+  actions.delete(selected)
+  actions.delete(selected)
+  assert_eq(#s.frames, 2)
+  assert_eq(s.frames[2].file, "picker-c.lua")
+  local next_session = unwind.ingest("picker-next.lua:1\npicker-other.lua:1")
+  actions.jump(items[3])
+  actions.delete(items[3])
+  assert_eq(next_session.active_index, 1)
+  assert_eq(#next_session.frames, 2)
+  unwind.clear()
+end
+
 print("All picker_spec tests PASSED successfully!")

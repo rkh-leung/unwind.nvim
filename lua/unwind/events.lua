@@ -27,6 +27,10 @@ function M.off(event, id)
   end
 end
 
+function M.has_listeners(event)
+  return listeners[event] ~= nil and next(listeners[event]) ~= nil
+end
+
 --- Emit an event to all subscribers
 ---@param event string
 ---@param ... any

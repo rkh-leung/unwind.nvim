@@ -178,4 +178,28 @@ do
   test_env.cleanup_dir(temp_dir)
 end
 
+print("--> Relative resolution uses the session root after a tab-local directory change")
+do
+  local test_env = require("tests.helpers.environment")
+  local root = test_env.create_temp_dir("root_a_")
+  local other = test_env.create_temp_dir("root_b_")
+  local cwd = vim.fn.getcwd()
+  local parser = require("unwind.parser")
+  local navigation = require("unwind.navigation")
+  local source = "other-tab-only.lua"
+  assert_eq(vim.fn.writefile({ "only in this tab" }, other .. "/" .. source), 0)
+  vim.cmd.tcd(vim.fn.fnameescape(other))
+  vim.cmd.edit(source)
+  local _, resolved, navigable = parser.resolve_and_normalize_path(source, { root = root })
+  assert_eq(resolved, root .. "/" .. source)
+  assert_eq(navigable, false)
+  assert_eq(navigation.check_file_availability(source, root), false)
+  local absolute = assert((vim.uv or vim.loop).fs_realpath(other)) .. "/" .. source
+  assert_eq(navigation.check_file_availability(absolute, root), true)
+  vim.cmd.bwipeout()
+  vim.cmd.tcd(vim.fn.fnameescape(cwd))
+  test_env.cleanup_dir(root)
+  test_env.cleanup_dir(other)
+end
+
 print("All path spec tests PASSED successfully!")
