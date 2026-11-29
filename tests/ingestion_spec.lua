@@ -64,7 +64,7 @@ do
   unwind.ingest(sample_trace)
   assert_true(not sidebar.is_open(), 'direct ingest does not open sidebar if closed')
 
-  sidebar.open(state.current(), {})
+  sidebar.open(state.current())
   assert_true(sidebar.is_open(), 'sidebar opened manually')
 
   unwind.ingest(sample_trace)

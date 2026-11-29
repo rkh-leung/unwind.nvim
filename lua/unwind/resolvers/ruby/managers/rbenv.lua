@@ -6,9 +6,9 @@ local common = require('unwind.resolvers.common')
 local M = {}
 
 --- Detect if rbenv is in use
----@param root string
+---@param _ string Project root
 ---@return boolean
-function M.detect(root)
+function M.detect(_)
   local rbenv_root = common.getenv('RBENV_ROOT')
   local home = common.getenv('HOME')
   if rbenv_root and common.exists(rbenv_root) then

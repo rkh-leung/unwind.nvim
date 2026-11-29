@@ -296,8 +296,8 @@ print('--> Large imports reuse the Git capture and never apply to a different vi
 do
   local environment = require('tests.helpers.environment')
   local root = assert((vim.uv or vim.loop).fs_realpath(environment.create_temp_dir('interactive_import_')))
-  local cwd = vim.fn.getcwd()
-  vim.opt.runtimepath:prepend(cwd)
+  local original_cwd = vim.fn.getcwd()
+  vim.opt.runtimepath:prepend(original_cwd)
   vim.cmd.cd(vim.fn.fnameescape(root))
   vim.fn.mkdir(root .. '/.git', 'p')
   assert_eq(vim.fn.writefile({ 'first line' }, root .. '/source.txt'), 0)
@@ -350,7 +350,7 @@ do
   vim.system = old_system
   unwind.clear()
   state.reset()
-  vim.cmd.cd(vim.fn.fnameescape(cwd))
+  vim.cmd.cd(vim.fn.fnameescape(original_cwd))
   environment.cleanup_all()
 end
 

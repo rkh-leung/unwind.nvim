@@ -104,6 +104,13 @@ local function resolve_in_sibling_repo(segments, root, file_exists)
   return nil, nil
 end
 
+---@class UnwindPathResolutionOptions
+---@field root? string
+---@field path_mappings? table<string, string>
+---@field compiled_mappings? table[]
+---@field cache? table<string, table>
+---@field stat_cache? table<string, boolean>
+
 --- Normalizes a file path:
 --- Strips container / virtual prefixes (e.g. /app/, /var/task/, C:\workspace\)
 --- if a corresponding relative path exists within Neovim's cwd / root.
@@ -114,7 +121,7 @@ end
 ---   navigable: boolean (whether resolved_path points to an actual file or is a non-navigable pseudo-path)
 ---   metadata: table? (optional enrichment from language resolvers: external, source_kind, resolution)
 ---@param raw_path string
----@param opts? { root?: string, path_mappings?: table<string, string>, compiled_mappings?: table[], cache?: table<string, table>, stat_cache?: table<string, boolean> }
+---@param opts? UnwindPathResolutionOptions
 ---@return string display_path
 ---@return string resolved_path
 ---@return boolean navigable
@@ -515,7 +522,8 @@ local matchers = {
       file, lnum, col = line:match('^%s*([%a]:[/\\][^:\r\n"\'%[%]%(%)]+%.%a%w*):(%d+):?(%d*)')
     end
 
-    -- 3. Unix absolute paths (e.g. "[ERROR] /Users/Jane Doe/project/main.go:50:10"), anchored after delimiter or at start
+    -- 3. Unix absolute paths, anchored after a delimiter or at the start
+    --    Example: "[ERROR] /Users/Jane Doe/project/main.go:50:10"
     if not file then
       file, lnum, col = line:match('[%s%["\'%(](/[^:\r\n"\'%[%]%(%)]+%.%a%w*):(%d+):?(%d*)')
     end
@@ -537,7 +545,8 @@ local matchers = {
       file, lnum, col = line:match('^%s*(%./[^:\r\n"\'%[%]%(%)]+%.%a%w*):(%d+):?(%d*)')
     end
 
-    -- 5. Standard clean path token without spaces (e.g. "[ERROR] src/main.rs:45:12" -> "src/main.rs", "failed in test/runner.py:10" -> "test/runner.py")
+    -- 5. Standard path token without spaces, such as "src/main.rs" in "[ERROR] src/main.rs:45:12"
+    --    or "test/runner.py" in "failed in test/runner.py:10"
     if not file then
       file, lnum, col = line:match('([%a]:[/\\][%w_%-./\\]+%.%a%w*):(%d+):?(%d*)')
     end

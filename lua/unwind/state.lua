@@ -30,11 +30,6 @@ function M.reset()
   M.sessions_by_root = {}
 end
 
---- Clear only the active presentation and active session, preserving loaded root caches
-function M.clear_active()
-  M.raw.active_session = nil
-end
-
 --- Get the current active session
 ---@return table?
 function M.current()

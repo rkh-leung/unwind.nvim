@@ -3,11 +3,6 @@
 
 local parser = require('unwind.parser')
 local sessions = require('unwind.sessions')
-local decorator = require('unwind.decorator')
-local sidebar = require('unwind.sidebar')
-local ui = require('unwind.ui')
-local navigation = require('unwind.navigation')
-local session_actions = require('unwind.session_actions')
 local revisions = require('unwind.revisions')
 local events = require('unwind.events')
 local git = require('unwind.git')
@@ -142,7 +137,7 @@ function M.from_selection(config, state, activate_fn, prepare)
   local start_pos = vim.fn.getpos("'<")
   local end_pos = vim.fn.getpos("'>")
   local s_buf, s_row = start_pos[1], start_pos[2]
-  local e_buf, e_row = end_pos[1], end_pos[2]
+  local e_row = end_pos[2]
 
   local cur_buf = vim.api.nvim_get_current_buf()
   if s_row == 0 or e_row == 0 or (s_buf ~= 0 and s_buf ~= cur_buf) then

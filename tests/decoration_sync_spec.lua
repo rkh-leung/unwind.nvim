@@ -19,7 +19,6 @@ end
 
 local unwind = require('unwind')
 local decorator = require('unwind.decorator')
-local session_actions = require('unwind.session_actions')
 local sessions = require('unwind.sessions')
 local state = require('unwind.state')
 local sidebar = require('unwind.sidebar')

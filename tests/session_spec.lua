@@ -150,8 +150,6 @@ end
 
 print('--> [Session Spec 6] Mutation failure handling and rollback in add_current_location...')
 do
-  local unwind = require('unwind')
-  local persistence = require('unwind.persistence')
   local state = require('unwind.state')
 
   unwind.clear()
@@ -181,7 +179,7 @@ do
   local err_notified = false
   local info_notified = false
   local orig_notify = vim.notify
-  vim.notify = function(msg, lvl)
+  vim.notify = function(_, lvl)
     if lvl == vim.log.levels.ERROR then
       err_notified = true
     elseif lvl == vim.log.levels.INFO then

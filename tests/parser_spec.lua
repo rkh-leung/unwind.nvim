@@ -778,16 +778,14 @@ end
 
 print('--> [Regression] Input scratchpad cancellation invalidates scheduled submit...')
 do
-  local ui = require('unwind.ui')
   local submitted = false
   ui.open_input(function(_)
     submitted = true
   end)
 
   -- Find input buffer
-  local bufs = vim.api.nvim_list_bufs()
   local in_buf = nil
-  for _, b in ipairs(bufs) do
+  for _, b in ipairs(vim.api.nvim_list_bufs()) do
     if vim.api.nvim_buf_is_valid(b) and vim.api.nvim_buf_get_name(b):find('unwind://input') then
       in_buf = b
       break
@@ -809,7 +807,6 @@ end
 
 print('--> [Regression] Small terminal dimensions do not crash ui.open / ui.open_input and leak no buffers...')
 do
-  local ui = require('unwind.ui')
   local orig_cols = vim.o.columns
   local orig_lines = vim.o.lines
 
@@ -900,7 +897,6 @@ do
   assert_true(ui.is_floating(0), 'current window is float')
 
   -- Pressing next() while inside float should NOT turn the float into a source window
-  local wins_before = #vim.api.nvim_list_wins()
   unwind.next()
   -- Float must have been closed or replaced with source window
   assert_true(not ui.is_floating(0), 'navigation moved to source window')
@@ -1335,7 +1331,7 @@ print('--> [Session Spec 8] Persistence hot-path assertion: zero disk writes dur
 do
   local test_sessions = require('unwind.sessions')
   local orig_save = test_sessions.save
-  local save_called = false
+  local save_called
   test_sessions.save = function(...)
     save_called = true
     return orig_save(...)
@@ -1623,7 +1619,6 @@ end
 
 print("--> [Review Regression 7] Recreating missing file and refreshing ('r') updates availability...")
 do
-  local test_sidebar = require('unwind.sidebar')
   local test_root = vim.fs.normalize(vim.fn.getcwd())
   local dynamic_file = test_root .. '/tests/fixtures/reappear.py'
   pcall(os.remove, dynamic_file)

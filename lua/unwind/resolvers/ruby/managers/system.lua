@@ -4,16 +4,16 @@
 local M = {}
 
 --- Detect system ruby
----@param root string
+---@param _ string Project root
 ---@return boolean
-function M.detect(root)
+function M.detect(_)
   return vim.fn.executable('ruby') == 1
 end
 
 --- Find system ruby executable
----@param version? string
+---@param _? string Requested Ruby version
 ---@return string? ruby_bin
-function M.find_ruby(version)
+function M.find_ruby(_)
   local bin = vim.fn.exepath('ruby')
   if bin and bin ~= '' then
     return bin

@@ -38,16 +38,4 @@ function M.getenv(name)
   return nil
 end
 
---- Check candidate directories and return the first one that exists
----@param paths string[]
----@return string?
-function M.find_first_existing(paths)
-  for _, p in ipairs(paths) do
-    if M.exists(p) then
-      return p
-    end
-  end
-  return nil
-end
-
 return M

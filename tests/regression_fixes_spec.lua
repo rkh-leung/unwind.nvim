@@ -411,7 +411,7 @@ do
   -- Mock ui.prompt_input so it defers and changes state.raw.sessions before callback executes
   local orig_prompt = require('unwind.ui').prompt_input
   local captured_cb = nil
-  require('unwind.ui').prompt_input = function(prompt, default_val, cb)
+  require('unwind.ui').prompt_input = function(_, _, cb)
     captured_cb = cb
   end
 
@@ -441,7 +441,6 @@ print('--> [Follow-up 2] Legacy duplicate names reopen with distinct identities 
 do
   unwind.clear()
   local temp_dir = test_env.create_temp_dir('legacy_filter_')
-  local persistence = require('unwind.persistence')
   local path, state_dir = persistence.storage_path(temp_dir)
   vim.fn.mkdir(state_dir, 'p')
   assert_eq(

@@ -65,7 +65,7 @@ Run `:checkhealth unwind` with the trace active to see whether the language pars
 | Saved trace comparison | [compare.lua](../lua/unwind/compare.lua), [alignment.lua](../lua/unwind/alignment.lua) | Align ordered occurrences from two saved traces, identify differences, and render a read-only report. |
 | Integrations | [hooks.lua](../lua/unwind/hooks.lua), [events.lua](../lua/unwind/events.lua), [async/parser.lua](../lua/unwind/async/parser.lua), [parser_worker.lua](../lua/unwind/parser_worker.lua) | Register pickers and lifecycle listeners, and expose a separate parser API using a headless worker. Resolver, UI component, and exporter registries store extensions for integrations to retrieve and invoke. |
 
-The normal import and refresh paths use `parser.resolve_and_normalize_path`. It checks configured mappings, direct paths, exact loaded-buffer paths, Ruby libraries, stripped deployment paths, and sibling repositories in that order. The separate [resolver facade](../lua/unwind/resolvers/init.lua) and [workspace resolver](../lua/unwind/resolvers/workspace.lua) expose their own helpers. Follow the actual caller when changing path precedence.
+The normal import and refresh paths use `parser.resolve_and_normalize_path`. It checks configured mappings, direct paths, exact loaded-buffer paths, Ruby libraries, stripped deployment paths, and sibling repositories in that order.
 
 ## Working with frames and session state
 

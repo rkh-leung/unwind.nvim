@@ -91,8 +91,8 @@ do
   vim.fn.mkdir(temp_dir .. '/deep/nested', 'p')
   vim.fn.mkdir(temp_dir .. '/ambiguous', 'p')
 
-  local function write_dummy(path, str)
-    local f = io.open(path, 'w')
+  local function write_dummy(file_path, str)
+    local f = io.open(file_path, 'w')
     f:write(str or 'content')
     f:close()
   end
@@ -121,8 +121,8 @@ do
   assert_eq(res_c, temp_dir .. '/deep/nested/processor.rb', 'Case C resolved path')
   assert_eq(nav_c, true, 'Case C navigable')
 
-  -- Case D — Ambiguous files: remote/lib/worker.rb matches lib/worker.rb because lib/worker.rb is tested before worker.rb
-  local disp_d, res_d, nav_d = parser.resolve_and_normalize_path('remote/lib/worker.rb', { root = temp_dir })
+  -- Case D: The longer matching suffix lib/worker.rb takes precedence over worker.rb.
+  local disp_d, res_d = parser.resolve_and_normalize_path('remote/lib/worker.rb', { root = temp_dir })
   assert_eq(disp_d, 'lib/worker.rb', 'Case D precedence selects lib/worker.rb over ambiguous/worker.rb')
   assert_eq(res_d, temp_dir .. '/lib/worker.rb', 'Case D resolved path')
 

@@ -183,10 +183,7 @@ end
 
 --- Open or reuse the right sidebar split
 ---@param session table
----@param opts? table
-function M.open(session, opts)
-  opts = opts or {}
-
+function M.open(session)
   local cur_win = vim.api.nvim_get_current_win()
   if is_source_window(cur_win) then
     vim.t.unwind_source_win = cur_win

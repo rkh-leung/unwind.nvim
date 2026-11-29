@@ -554,11 +554,10 @@ end
 
 --- Parse a manually entered line (without ^<uid>) into frame objects
 ---@param line string
----@param trimmed string
 ---@param session table
 ---@param config table
 ---@return table[]? frames
-local function parse_manual_buffer_line(line, trimmed, session, config)
+local function parse_manual_buffer_line(line, session, config)
   local clean_line = line:gsub('^%s*%^%d+%s+', '')
   local clean_trimmed = vim.trim(clean_line)
   local parsed = parser.parse(clean_line, { root = session.root, path_mappings = config.path_mappings })
@@ -669,7 +668,7 @@ function M.synchronize(buf, session, opts)
             )
           end
         else
-          local parsed = parse_manual_buffer_line(line, trimmed, session, config)
+          local parsed = parse_manual_buffer_line(line, session, config)
           if parsed then
             for _, pf in ipairs(parsed) do
               table.insert(reconciled_visible_frames, pf)
@@ -681,7 +680,7 @@ function M.synchronize(buf, session, opts)
         end
       else
         -- User opened a line with o/O or pasted path/to/file.lua:42
-        local parsed = parse_manual_buffer_line(line, trimmed, session, config)
+        local parsed = parse_manual_buffer_line(line, session, config)
         if parsed then
           for _, pf in ipairs(parsed) do
             table.insert(reconciled_visible_frames, pf)
@@ -759,14 +758,12 @@ function M.synchronize(buf, session, opts)
     end
     local msg = table.concat(prompt_lines, '\n')
     local choice = vim.fn.confirm(msg, '&Sync\n&Discard\n&Cancel', 1)
-    if choice == 1 then
-      -- proceed
-    elseif choice == 2 then
+    if choice == 2 then
       -- discard and re-render
       vim.bo[buf].modified = false
       M.render(session, buf)
       return false
-    else
+    elseif choice ~= 1 then
       -- cancel
       return false
     end

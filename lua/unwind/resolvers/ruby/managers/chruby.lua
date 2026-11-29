@@ -6,9 +6,9 @@ local common = require('unwind.resolvers.common')
 local M = {}
 
 --- Detect if chruby/ruby-install is in use
----@param root string
+---@param _ string Project root
 ---@return boolean
-function M.detect(root)
+function M.detect(_)
   local home = common.getenv('HOME')
   if common.exists('/opt/rubies') then
     return true

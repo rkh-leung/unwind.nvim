@@ -6,9 +6,9 @@ local common = require('unwind.resolvers.common')
 local M = {}
 
 --- Detect if RVM is in use
----@param root string
+---@param _ string Project root
 ---@return boolean
-function M.detect(root)
+function M.detect(_)
   local rvm_path = common.getenv('rvm_path')
   local home = common.getenv('HOME')
   if rvm_path and common.exists(rvm_path) then

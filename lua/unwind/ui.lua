@@ -292,6 +292,16 @@ function M.prompt_input(title, default_val, on_submit)
   })
 end
 
+---@class UnwindSessionManagerCallbacks
+---@field on_new? fun()
+---@field on_import_clipboard? fun()
+---@field on_compare? fun()
+---@field on_save? fun()
+---@field on_edit_note? fun()
+---@field on_select? fun(session: table)
+---@field on_rename? fun(session: table)
+---@field on_delete? fun(session: table)
+
 --- Opens the Session Manager floating menu
 --- Displays:
 ---   + New debugging session
@@ -307,7 +317,7 @@ end
 ---   d      delete selected saved session
 ---   q/Esc  close menu
 ---@param items table[] List of manager row descriptors
----@param callbacks { on_new?: fun(), on_import_clipboard?: fun(), on_compare?: fun(), on_save?: fun(), on_edit_note?: fun(), on_select?: fun(session: table), on_rename?: fun(session: table), on_delete?: fun(session: table) }
+---@param callbacks UnwindSessionManagerCallbacks
 function M.open_session_manager(items, callbacks)
   if active_win and vim.api.nvim_win_is_valid(active_win) then
     M.close()

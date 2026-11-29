@@ -77,15 +77,13 @@ function M.canonicalize(path)
 
   local parts = {}
   for part in p:gmatch('[^/]+') do
-    if part == '.' then
-      -- skip
-    elseif part == '..' then
+    if part == '..' then
       if #parts > 0 and parts[#parts] ~= '..' then
         table.remove(parts)
       elseif not is_abs_unix and not drive then
         table.insert(parts, '..')
       end
-    else
+    elseif part ~= '.' then
       table.insert(parts, part)
     end
   end

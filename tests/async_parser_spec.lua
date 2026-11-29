@@ -50,10 +50,7 @@ assert_eq(result_frames[1].file, 'test_async.py')
 
 print('--> [Async Parser Spec 3] Cancel helper aborts active job...')
 -- Launch a parse job and cancel it immediately
-local called = false
-local handle = async_parser.parse_async(trace, function()
-  called = true
-end)
+local handle = async_parser.parse_async(trace, function() end)
 
 assert_true(handle ~= nil, 'Handle must be returned from parse_async')
 local cancelled = async_parser.cancel(handle)

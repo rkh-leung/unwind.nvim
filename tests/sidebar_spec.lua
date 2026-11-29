@@ -63,7 +63,7 @@ do
   sess.frames = sess.raw_frames
   sess.files = { { file = 'a.py', available = true } }
 
-  sidebar.open(sess, {})
+  sidebar.open(sess)
   assert_true(sidebar.is_open(), 'sidebar opened')
   sidebar.render(sess)
   sidebar.set_active(sess, 1)

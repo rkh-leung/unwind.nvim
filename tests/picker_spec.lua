@@ -19,8 +19,6 @@ end
 
 local unwind = require('unwind')
 local sessions = require('unwind.sessions')
-local picker = require('unwind.picker')
-local hooks = require('unwind.hooks')
 
 local test_root = vim.fs.normalize(vim.fn.getcwd())
 

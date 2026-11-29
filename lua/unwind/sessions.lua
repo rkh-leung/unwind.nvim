@@ -128,9 +128,18 @@ function M.ensure_uids(frames)
   end
 end
 
+---@class UnwindSessionOptions
+---@field id? string
+---@field name? string
+---@field transient? boolean
+---@field root? string
+---@field frames? table[]
+---@field filter_enabled? boolean
+---@field runtime_sha? string
+
 --- Create a new session
 --- Defaults to an unnamed transient session with empty frames
----@param opts? { id?: string, name?: string, transient?: boolean, root?: string, frames?: table[], filter_enabled?: boolean, runtime_sha?: string }
+---@param opts? UnwindSessionOptions
 ---@return table session
 ---@param ctx? table Operation-scoped checkout and source context
 function M.prepare_create(opts, ctx, checkpoint)
@@ -441,37 +450,6 @@ function M.add_frame(session, frame, index, session_list)
     end
     return function()
       table.remove(s.raw_frames, insert_at)
-    end
-  end, session_list)
-end
-
---- Add multiple frames to a session
----@param session table
----@param frames table[]
----@param session_list? table[]
----@return boolean ok
-function M.add_frames(session, frames, session_list)
-  if not session or not frames then
-    return false
-  end
-  local normalized_list = {}
-  for _, f in ipairs(frames) do
-    table.insert(normalized_list, normalize_frame(f))
-  end
-  return mutate(session, function(s)
-    local ctx = git.context()
-    local start_len = #s.raw_frames
-    for _, f in ipairs(normalized_list) do
-      capture(s, f, ctx)
-      table.insert(s.raw_frames, f)
-    end
-    if (#s.raw_frames > 0) and (not s.active_index or s.active_index <= 0) then
-      s.active_index = 1
-    end
-    return function()
-      for _ = 1, #normalized_list do
-        table.remove(s.raw_frames)
-      end
     end
   end, session_list)
 end

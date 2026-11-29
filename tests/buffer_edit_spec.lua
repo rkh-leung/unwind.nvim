@@ -122,9 +122,7 @@ do
   unwind.clear()
 end
 
-print(
-  "--> [Buffer Edit Spec 3] Opening a blank line ('o') and writing 'app/foo.lua:25' parses and inserts manual frame on '='..."
-)
+print("--> [Buffer Edit Spec 3] Syncing ('=') inserts the frame written on a blank line...")
 do
   unwind.clear()
   unwind.setup({ confirm_sync = false })
@@ -336,9 +334,7 @@ do
   unwind.clear()
 end
 
-print(
-  "--> [Buffer Edit Spec 7] Editing and syncing ('=') while session.filter_enabled == true preserves hidden vendor frames..."
-)
+print("--> [Buffer Edit Spec 7] Syncing ('=') with filtering enabled preserves hidden vendor frames...")
 do
   unwind.clear()
   unwind.setup({ confirm_sync = false })

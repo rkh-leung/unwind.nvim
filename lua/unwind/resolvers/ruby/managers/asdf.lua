@@ -6,9 +6,9 @@ local common = require('unwind.resolvers.common')
 local M = {}
 
 --- Detect if asdf is in use
----@param root string
+---@param _ string Project root
 ---@return boolean
-function M.detect(root)
+function M.detect(_)
   local asdf_data = common.getenv('ASDF_DATA_DIR')
   local home = common.getenv('HOME')
   if asdf_data and common.exists(asdf_data .. '/installs/ruby') then

@@ -228,11 +228,8 @@ function M.from_cursor(opts)
     line = row,
     col = col,
     column = col,
-    method = nil,
     origin = 'manual',
     raw_line = string.format('%s:%d:%d', rel_path, row, col),
-    anchor_kind = 'exact',
-    label = nil,
   }
 
   if mode == 'exact' then
@@ -275,17 +272,12 @@ function M.from_cursor(opts)
   local lang = parser:lang()
 
   -- Helper to set frame from a given node
-  local function set_frame_from_node(target_node, kind, label)
+  local function set_frame_from_node(target_node, label)
     local start_row, start_col = target_node:range()
     frame.line = start_row + 1
     frame.col = start_col + 1
     frame.column = start_col + 1
-    frame.anchor_kind = kind
-    frame.label = label
-    if kind ~= 'exact' then
-      local method_name = M.get_function_name(lang, target_node, bufnr)
-      frame.method = method_name
-    end
+    frame.method = M.get_function_name(lang, target_node, bufnr)
     frame.raw_line = string.format('%s:%d:%d%s', rel_path, frame.line, frame.col, label and (' at ' .. label) or '')
   end
 
@@ -293,9 +285,6 @@ function M.from_cursor(opts)
   if lang == 'ruby' then
     -- If node is a call with a block, use it as scope
     local function is_call_with_block(n)
-      if not n then
-        return false
-      end
       if n:type() ~= 'call' then
         return false
       end
@@ -303,36 +292,25 @@ function M.from_cursor(opts)
       for child in n:iter_children() do
         local t = child:type()
         if t == 'do_block' or t == 'block' then
-          return true, child
+          return true
         end
       end
-      return false, nil
+      return false
     end
-    local is_call, block_node = is_call_with_block(node)
-    if is_call then
-      -- Use the call node as anchor if mode permits
-      if mode == 'smart' or mode == 'scope' then
-        local call_text = vim.treesitter.get_node_text(node, bufnr)
-        set_frame_from_node(node, 'scope', call_text)
-        return frame
-      end
+    if (mode == 'smart' or mode == 'scope') and is_call_with_block(node) then
+      local call_text = vim.treesitter.get_node_text(node, bufnr)
+      set_frame_from_node(node, call_text)
+      return frame
     end
     -- If cursor is inside a block, climb to the call node
-    if mode ~= 'exact' then
-      local cur = node
-      while cur do
-        local parent = cur:parent()
-        if not parent then
-          break
-        end
-        local is_parent_call, _ = is_call_with_block(parent)
-        if is_parent_call then
-          local call_text = vim.treesitter.get_node_text(parent, bufnr)
-          set_frame_from_node(parent, 'scope', call_text)
-          return frame
-        end
-        cur = parent
+    local parent = node:parent()
+    while parent do
+      if is_call_with_block(parent) then
+        local call_text = vim.treesitter.get_node_text(parent, bufnr)
+        set_frame_from_node(parent, call_text)
+        return frame
       end
+      parent = parent:parent()
     end
   end
 
@@ -340,7 +318,7 @@ function M.from_cursor(opts)
   local current = node
   while current do
     if M.is_function_node(lang, current) then
-      set_frame_from_node(current, 'function', nil)
+      set_frame_from_node(current)
       return frame
     end
     current = current:parent()

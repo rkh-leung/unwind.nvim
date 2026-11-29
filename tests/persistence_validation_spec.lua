@@ -18,7 +18,6 @@ local function assert_true(val, msg)
 end
 
 local persistence = require('unwind.persistence')
-local sessions = require('unwind.sessions')
 local test_env = require('tests.helpers.environment')
 
 local isolated = test_env.setup_isolated_env()
@@ -195,7 +194,7 @@ do
 
   -- Mock io.open to simulate read failure specifically on u_file with mode "r"
   local orig_io_open = io.open
-  io.open = function(path, mode)
+  io.open = function(path, mode) -- luacheck: globals io.open
     if vim.fs.normalize(path) == vim.fs.normalize(u_file) and (mode == 'r' or mode == nil) then
       return nil
     end
@@ -211,7 +210,7 @@ do
   assert_eq(save_blocked, false, 'refused to overwrite unreadable file')
 
   -- Restore io.open
-  io.open = orig_io_open
+  io.open = orig_io_open -- luacheck: globals io.open
 
   -- File content on disk is completely untouched
   local f_check = io.open(u_file, 'r')

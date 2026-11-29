@@ -21,7 +21,6 @@ local unwind = require('unwind')
 local sessions = require('unwind.sessions')
 local state = require('unwind.state')
 local export = require('unwind.export')
-local session_actions = require('unwind.session_actions')
 local test_env = require('tests.helpers.environment')
 
 local isolated = test_env.setup_isolated_env()
@@ -601,7 +600,7 @@ do
   unwind.clear()
   -- Build a session with 100 frames all pointing into the same file/method
   local frames = {}
-  for i = 1, 100 do
+  for _ = 1, 100 do
     table.insert(frames, { file = 'app/models/user.lua', line = 2, method = 'find_user' })
   end
 

@@ -322,7 +322,6 @@ function M.quickfix(session)
     return
   end
 
-  local root = session.root or vim.fs.normalize(vim.fn.getcwd())
   local qf_items = {}
   local ctx = git.context()
   ctx.source_only = true

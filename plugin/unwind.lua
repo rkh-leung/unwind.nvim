@@ -93,11 +93,11 @@ vim.api.nvim_create_user_command('UnwindRuntimeRevision', function(opts)
   require('unwind').set_runtime_revision(opts.args)
 end, { nargs = '?', desc = 'Set or clear the trace runtime commit SHA' })
 
-vim.api.nvim_create_user_command('UnwindSearch', function(opts)
+vim.api.nvim_create_user_command('UnwindSearch', function()
   require('unwind').search()
 end, { desc = 'Fuzzy search call trace frames' })
 
-vim.api.nvim_create_user_command('UnwindFind', function(opts)
+vim.api.nvim_create_user_command('UnwindFind', function()
   require('unwind').search()
 end, { desc = 'Fuzzy search call trace frames (alias for UnwindSearch)' })
 

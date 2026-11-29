@@ -308,7 +308,7 @@ do
   local prompt_called = false
   local prompt_default = nil
 
-  ui.prompt_input = function(title, default_val, on_submit)
+  ui.prompt_input = function(_, default_val, on_submit)
     prompt_called = true
     prompt_default = default_val
     on_submit('Simulated annotation note')
@@ -324,7 +324,7 @@ do
 
   -- Call :UnwindAnnotate again: should prepopulate existing note
   prompt_called = false
-  ui.prompt_input = function(title, default_val, on_submit)
+  ui.prompt_input = function(_, default_val)
     prompt_called = true
     prompt_default = default_val
     -- User cancels (does not invoke on_submit)
@@ -349,9 +349,8 @@ do
   vim.api.nvim_win_set_cursor(side_win, { 1, 0 })
 
   prompt_called = false
-  ui.prompt_input = function(title, default_val, on_submit)
+  ui.prompt_input = function(_, _, on_submit)
     prompt_called = true
-    prompt_default = default_val
     on_submit("Annotation via sidebar keybinding 'a'")
   end
 
@@ -383,7 +382,7 @@ do
   local orig_prompt = ui.prompt_input
   local captured_submit = nil
 
-  ui.prompt_input = function(title, default_val, on_submit)
+  ui.prompt_input = function(_, _, on_submit)
     captured_submit = on_submit
   end
 
@@ -417,7 +416,7 @@ do
   local orig_prompt = ui.prompt_input
   local captured_submit = nil
 
-  ui.prompt_input = function(title, default_val, on_submit)
+  ui.prompt_input = function(_, _, on_submit)
     captured_submit = on_submit
   end
 
@@ -493,14 +492,13 @@ do
 ]])
   local s = unwind.state.active_session
   assert_eq(#s.frames, 2, '2 identical frames')
-  local frame_a = s.frames[1]
   local frame_b = s.frames[2]
 
   local ui = require('unwind.ui')
   local orig_prompt = ui.prompt_input
   local captured_submit = nil
 
-  ui.prompt_input = function(title, default_val, on_submit)
+  ui.prompt_input = function(_, _, on_submit)
     captured_submit = on_submit
   end
 

@@ -453,20 +453,11 @@ function M.annotate_frame_in_session(session, frame_idx_or_target, note_text, sa
     return false
   end
 
-  local target_frame = nil
-  local frame_idx = nil
-
+  local target_frame
   if type(frame_idx_or_target) == 'table' then
     target_frame = frame_idx_or_target
-    for idx, f in ipairs(session.frames or {}) do
-      if f == target_frame or f.raw_index == target_frame.raw_index then
-        frame_idx = idx
-        break
-      end
-    end
   elseif type(frame_idx_or_target) == 'number' then
-    frame_idx = frame_idx_or_target
-    target_frame = session.frames and session.frames[frame_idx]
+    target_frame = session.frames and session.frames[frame_idx_or_target]
   end
 
   if not target_frame then

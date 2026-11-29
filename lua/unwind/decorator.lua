@@ -74,7 +74,8 @@ end
 
 --- Render call-stack telemetry above the given line in bufnr
 --- Virtual line content:
----   Badge/Header:   ● [DEBUG PATH] Step #<depth>[/<total>]: <method>() or ● [STACK FRAME] Frame <depth>[/<total>]: <method>()
+---   Badge/Header:   ● [DEBUG PATH] Step #<depth>[/<total>]: <method>()
+---               or ● [STACK FRAME] Frame <depth>[/<total>]: <method>()
 ---   Details line:     ↳ <file>:<line> (highlighted via DiagnosticVirtualTextInfo)
 ---   Note line:        💬 <note> (highlighted via UnwindAnnotation)
 ---@param bufnr number Buffer handle
@@ -120,13 +121,13 @@ function M.render(bufnr, line, depth, method, file, total_frames, opts)
     })
   end
 
-  local opts = {
+  local extmark_opts = {
     virt_lines = virt_lines,
     virt_lines_above = true,
     strict = false,
   }
 
-  local ok, extmark_id = pcall(vim.api.nvim_buf_set_extmark, bufnr, ns, zero_based_line, 0, opts)
+  local ok, extmark_id = pcall(vim.api.nvim_buf_set_extmark, bufnr, ns, zero_based_line, 0, extmark_opts)
   if ok then
     last_buf = bufnr
     return extmark_id

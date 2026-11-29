@@ -1,8 +1,6 @@
 ---@module "unwind"
 --- Main facade: setup, keymaps, commands, and high-level orchestration
 
-local parser = require('unwind.parser')
-local collector = require('unwind.collector')
 local decorator = require('unwind.decorator')
 local ui = require('unwind.ui')
 local sessions = require('unwind.sessions')
@@ -212,44 +210,6 @@ function M.clear()
   vim.notify('Unwind: Cleared stacktrace state and diagnostics.', vim.log.levels.INFO)
 end
 
---- Wire default callbacks for a session to sidebar
----@param session table
----@return table callbacks
-local function get_sidebar_callbacks(session)
-  return {
-    on_select_frame = function(f_idx)
-      M.jump_to_frame(f_idx)
-    end,
-    on_delete_frame = function(f_idx)
-      local cur_sess = state.current() or session
-      M.delete_frame_from_session(cur_sess, f_idx)
-    end,
-    on_move_frame = function(from_idx, to_idx)
-      local cur_sess = state.current() or session
-      M.move_frame_in_session(cur_sess, from_idx, to_idx)
-    end,
-    on_annotate_frame = function(f_idx)
-      local cur_sess = state.current() or session
-      M.annotate(f_idx, cur_sess)
-    end,
-    on_replace_frame = function(f_idx)
-      local cur_sess = state.current() or session
-      M.replace_frame_in_session(cur_sess, f_idx)
-    end,
-    on_save = function()
-      local cur_sess = state.current() or session
-      M.prompt_save_session(cur_sess)
-    end,
-    on_refresh = function()
-      M.refresh_availability(true)
-    end,
-    on_export = function()
-      local cur_sess = state.current() or session
-      M.export(cur_sess, nil, true)
-    end,
-  }
-end
-
 --- Jump to a specific frame by index
 ---@param idx number
 ---@return boolean selected
@@ -320,7 +280,7 @@ function M.activate_session(session, capture_context)
 
   session_actions.rebuild_derived(session, M.config, session.root, session.saved == true)
   session_actions.refresh_revisions(session, saved_sessions, capture_context)
-  sidebar.open(session, get_sidebar_callbacks(session))
+  sidebar.open(session)
   events.emit('session_activated', session)
 
   if session.frames and #session.frames > 0 then
@@ -406,7 +366,7 @@ function M.ingest(text, interactive)
     state.set_current(sess)
     M.rebuild_derived(sess)
     if was_sidebar_open then
-      sidebar.open(sess, get_sidebar_callbacks(sess))
+      sidebar.open(sess)
     else
       sidebar.render(sess)
     end
@@ -689,7 +649,7 @@ function M.add_current_location(opts)
   end
 
   local raw_frames = session.raw_frames or {}
-  local insert_idx = nil
+  local insert_idx
   if type(opts.index) == 'number' and opts.index >= 1 and opts.index <= #raw_frames + 1 then
     insert_idx = math.floor(opts.index)
   else
@@ -710,8 +670,6 @@ function M.add_current_location(opts)
       else
         insert_idx = 1
       end
-    elseif pos == 'end' then
-      insert_idx = #raw_frames + 1
     else
       insert_idx = #raw_frames + 1
     end
@@ -741,7 +699,7 @@ function M.add_current_location(opts)
     local unwind_buf = buffer_mod.get_or_create()
     local buf_winid = vim.fn.bufwinid(unwind_buf)
     if buf_winid == -1 then
-      sidebar.open(session, get_sidebar_callbacks(session))
+      sidebar.open(session)
     else
       buffer_mod.render(session, unwind_buf)
     end
@@ -826,12 +784,9 @@ function M.menu()
     table.insert(items, {
       type = 'current_status',
       name = session.name or 'Untitled',
-      frame_count = total_count,
       total_frames = total_count,
       project_frames = project_count,
-      size_bytes = sz,
       size_str = sz_str,
-      is_exact = is_exact,
     })
     table.insert(items, { type = 'edit_note' })
     if not session.saved then
@@ -855,12 +810,9 @@ function M.menu()
       table.insert(items, {
         type = 'session',
         name = s.name,
-        frame_count = total_count,
         total_frames = total_count,
         project_frames = project_count,
-        size_bytes = sz,
         size_str = sz_str,
-        is_exact = is_exact,
         session = s,
       })
     end
@@ -937,7 +889,7 @@ end
 function M.open_sidebar()
   local session = state.current()
   if session then
-    sidebar.open(session, get_sidebar_callbacks(session))
+    sidebar.open(session)
   else
     vim.notify('Unwind: No active session to display in sidebar.', vim.log.levels.WARN)
   end

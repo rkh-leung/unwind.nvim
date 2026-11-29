@@ -181,13 +181,6 @@ function M.is_corrupted(root)
   return M._corrupted_roots[norm_root] == true
 end
 
---- Clear corrupted status for root (e.g. after deliberate recovery)
----@param root string
-function M.clear_corrupted(root)
-  local norm_root = vim.fs.normalize(root)
-  M._corrupted_roots[norm_root] = nil
-end
-
 local function coordinate(value, legacy)
   if value == nil then
     return 1
@@ -325,7 +318,11 @@ function M.load(root)
   if data.schema_version ~= 1 then
     M._corrupted_roots[norm_root] = true
     vim.notify(
-      string.format('Unwind: Missing or unsupported schema_version (%s) in %s', tostring(data.schema_version), filepath),
+      string.format(
+        'Unwind: Missing or unsupported schema_version (%s) in %s',
+        tostring(data.schema_version),
+        filepath
+      ),
       vim.log.levels.WARN
     )
     return {}

@@ -225,10 +225,18 @@ local function extract_signature(node, lang, buf)
   return vim.trim(table.concat(lines, '\n'))
 end
 
+---@class UnwindSourceExtractOptions
+---@field column? number
+---@field col? number
+---@field method_hint? string
+---@field fallback_context_lines? number
+---@field signature_only? boolean
+---@field disk_only? boolean
+
 --- Extract enclosing method, signature, or context excerpt for a frame
 ---@param abs_path string
 ---@param target_line number
----@param opts? { column?: number, col?: number, method_hint?: string, fallback_context_lines?: number, signature_only?: boolean, disk_only?: boolean }
+---@param opts? UnwindSourceExtractOptions
 ---@param ctx? table Optional per-export extraction context for caching
 ---@return {
 ---   kind: "method"|"signature"|"excerpt",
@@ -444,7 +452,8 @@ function M.extract(abs_path, target_line, opts, ctx)
   elseif not ts_parser then
     local message = lang_to_use == '' and 'Could not determine the Tree-sitter language for this source.'
       or string.format(
-        "Tree-sitter parser for '%s' is unavailable or could not parse the source. Install or update the parser in Neovim.",
+        "Tree-sitter parser for '%s' is unavailable or could not parse the source."
+          .. ' Install or update the parser in Neovim.',
         lang_to_use
       )
     failure = { kind = 'parser', message = message }
