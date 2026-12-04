@@ -1,0 +1,10 @@
+{
+  "name": "unwind-local",
+  "interface": {"displayName": "Unwind"},
+  "plugins": [{
+    "name": "unwind",
+    "source": {"source": "local", "path": "./unwind"},
+    "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+    "category": "Developer Tools"
+  }]
+}

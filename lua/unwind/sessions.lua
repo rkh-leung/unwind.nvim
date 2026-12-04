@@ -129,6 +129,7 @@ function M.ensure_uids(frames)
 end
 
 ---@class UnwindSessionOptions
+---@field origin? "imported"|"walkthrough"
 ---@field id? string
 ---@field name? string
 ---@field transient? boolean
@@ -168,6 +169,7 @@ function M.prepare_create(opts, ctx, checkpoint)
   local session = {
     id = opts.id or next_session_id(),
     name = name,
+    origin = opts.origin,
     transient = transient,
     saved = not transient and name ~= nil,
     root = vim.fs.normalize(root),

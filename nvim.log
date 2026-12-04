@@ -1,0 +1,2 @@
+WRN 2026-12-02T22:28:24.933 ?.4871     server_start:197: Failed to start server: operation not permitted: /var/folders/gk/csx93bxs4k5bnfy01jls610h0000gn/T/nvim.kaholeung/vrTi7W/nvim.4871.0
+WRN 2026-12-03T09:11:50.952 ?.25858    server_start:197: Failed to start server: operation not permitted: /var/folders/gk/csx93bxs4k5bnfy01jls610h0000gn/T/nvim.kaholeung/S4O2mN/nvim.25858.0

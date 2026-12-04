@@ -296,6 +296,7 @@ do
   local path = test_root .. '/line-only.txt'
   assert_eq(vim.fn.writefile({ 'recorded', 'next' }, path), 0)
   local s = unwind.ingest(path .. ':1')
+  local source = vim.api.nvim_get_current_buf()
   assert_true(s.raw_frames[1].source_anchor and not s.raw_frames[1].method_anchor)
   unwind.open_sidebar()
   vim.api.nvim_buf_set_lines(0, 0, 1, false, { 'changed in buffer' })
@@ -307,9 +308,15 @@ do
   assert_true(item.text:find('[STALE]', 1, true))
   vim.cmd.cclose()
 
+  local previous_mtime = vim.uv.fs_stat(path).mtime.sec
   assert_eq(vim.fn.writefile({ 'recorded', 'next' }, path), 0)
+  assert_true(vim.uv.fs_utime(path, previous_mtime + 2, previous_mtime + 2))
+  vim.bo[source].autoread = true
   vim.cmd.UnwindQuickfix()
   assert_eq(vim.fn.getqflist()[1].valid, 1)
+  vim.cmd.cfirst()
+  assert_eq(vim.api.nvim_get_current_buf(), source)
+  assert_eq(vim.api.nvim_get_current_line(), 'recorded')
   vim.cmd.cclose()
   unwind.clear()
 end

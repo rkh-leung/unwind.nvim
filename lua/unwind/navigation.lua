@@ -314,7 +314,28 @@ function M.prev(session)
   M.jump_to_frame(session, candidate)
 end
 
---- Export active stacktrace frames to Neovim's quickfix list
+local function quickfix_buffer_outdated(path, ctx, reload_attempted)
+  if not path or not path_util.is_absolute(path) then
+    return false
+  end
+  local file = git.cached_path(path, ctx)
+  if not git.outdated(file, ctx) then
+    return false
+  end
+  local buf = ctx.buffers[file]
+  if not reload_attempted[file] and vim.api.nvim_get_option_value('autoread', { buf = buf }) then
+    reload_attempted[file] = true
+    pcall(vim.cmd, string.format('%dchecktime', buf))
+    ctx.stale_buffers[file] = nil
+    if not vim.api.nvim_buf_is_loaded(buf) then
+      ctx.buffers[file] = nil
+    end
+    return git.outdated(file, ctx)
+  end
+  return true
+end
+
+--- Populate Neovim's quickfix list for frame navigation
 ---@param session table
 function M.quickfix(session)
   if not session or not session.frames or #session.frames == 0 then
@@ -323,6 +344,7 @@ function M.quickfix(session)
   end
 
   local qf_items = {}
+  local reload_attempted = {}
   local ctx = git.context()
   ctx.source_only = true
 
@@ -340,22 +362,27 @@ function M.quickfix(session)
     local is_missing = not (status and status.source_path)
       and ((file_entry and file_entry.available == false) or frame.navigable == false)
     local stale = revisions.needs_review(status)
+    local outdated = not stale and not is_missing and quickfix_buffer_outdated(navigable_path, ctx, reload_attempted)
 
     local method_text = (frame.method and frame.method ~= '') and ('at ' .. frame.method) or nil
     local raw_text = (frame.raw_line and frame.raw_line ~= '') and frame.raw_line or nil
     local item_text = method_text or raw_text or (frame.file or '')
-    if stale then
+    if outdated then
+      item_text = '[STALE] Reload the source buffer: ' .. item_text
+    elseif stale then
       item_text = '[STALE] ' .. item_text
     elseif is_missing then
       item_text = '[N/A] ' .. item_text
     end
 
+    -- With no valid entries, native quickfix can still select an invalid row.
     local qf_item = {
-      filename = navigable_path,
-      lnum = (status and status.line) or frame.line or 1,
-      col = frame.col or 1,
+      filename = not outdated and navigable_path or nil,
+      module = outdated and navigable_path or nil,
+      lnum = not outdated and ((status and status.line) or frame.line or 1) or nil,
+      col = not outdated and (frame.col or 1) or nil,
       text = item_text,
-      valid = (stale or is_missing) and 0 or 1,
+      valid = (stale or is_missing or outdated) and 0 or 1,
     }
     table.insert(qf_items, qf_item)
   end

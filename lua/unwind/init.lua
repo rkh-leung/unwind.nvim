@@ -280,8 +280,14 @@ function M.activate_session(session, capture_context)
 
   session_actions.rebuild_derived(session, M.config, session.root, session.saved == true)
   session_actions.refresh_revisions(session, saved_sessions, capture_context)
+  if state.current() ~= session then
+    return
+  end
   sidebar.open(session)
   events.emit('session_activated', session)
+  if state.current() ~= session then
+    return
+  end
 
   if session.frames and #session.frames > 0 then
     local target = (session.active_index and session.active_index > 0) and session.active_index or 1
@@ -362,7 +368,7 @@ function M.ingest(text, interactive)
     return
   end
   local was_sidebar_open = sidebar.is_open()
-  return ingest.from_text(text, M.config, state, function(sess)
+  return ingest.from_text(text, M.config, function(sess)
     state.set_current(sess)
     M.rebuild_derived(sess)
     if was_sidebar_open then
@@ -371,6 +377,9 @@ function M.ingest(text, interactive)
       sidebar.render(sess)
     end
     events.emit('session_activated', sess)
+    if state.current() ~= sess then
+      return
+    end
 
     if sess.frames and #sess.frames > 0 then
       local target = (sess.active_index and sess.active_index > 0) and sess.active_index or 1
@@ -392,7 +401,7 @@ function M.ingest_clipboard(interactive)
   if not trace.allow_session_update(state.current()) then
     return
   end
-  return ingest.from_clipboard(M.config, state, function(sess, capture_context)
+  return ingest.from_clipboard(M.config, function(sess, capture_context)
     M.activate_session(sess, capture_context)
   end, prepare_import(interactive))
 end
@@ -404,7 +413,7 @@ function M.ingest_range(line1, line2, interactive)
   if not trace.allow_session_update(state.current()) then
     return
   end
-  return ingest.from_range(line1, line2, M.config, state, function(sess, capture_context)
+  return ingest.from_range(line1, line2, M.config, function(sess, capture_context)
     M.activate_session(sess, capture_context)
   end, prepare_import(interactive))
 end
@@ -414,12 +423,12 @@ function M.ingest_selection(interactive)
   if not trace.allow_session_update(state.current()) then
     return
   end
-  return ingest.from_selection(M.config, state, function(sess, capture_context)
+  return ingest.from_selection(M.config, function(sess, capture_context)
     M.activate_session(sess, capture_context)
   end, prepare_import(interactive))
 end
 
---- Export active stacktrace frames to Neovim's quickfix list
+--- Populate the quickfix list for native frame navigation
 function M.quickfix()
   navigation.quickfix(state.current())
 end
@@ -469,7 +478,7 @@ function M.ingest_file(filepath, interactive)
   if not trace.allow_session_update(state.current()) then
     return
   end
-  return ingest.from_file(filepath, M.config, state, function(sess, capture_context)
+  return ingest.from_file(filepath, M.config, function(sess, capture_context)
     M.activate_session(sess, capture_context)
   end, prepare_import(interactive))
 end
@@ -586,10 +595,19 @@ end
 --- Add current source location to active session
 ---@param opts? { position?: "after_active"|"before_active"|"end", index?: number }
 function M.add_current_location(opts)
-  if not trace.allow_session_update(state.current()) then
+  local session = state.current()
+  if not trace.allow_session_update(session) then
     return
   end
   opts = opts or {}
+  local insert_idx = opts.index
+  local frame_count = #(session and session.raw_frames or {})
+  if insert_idx ~= nil
+    and (type(insert_idx) ~= 'number' or insert_idx % 1 ~= 0 or insert_idx < 1 or insert_idx > frame_count + 1)
+  then
+    vim.notify(('Unwind: Insertion index must be a whole number from 1 to %d.'):format(frame_count + 1), vim.log.levels.WARN)
+    return
+  end
   ui.ensure_source_window()
   sidebar.ensure_source_window()
 
@@ -602,8 +620,7 @@ function M.add_current_location(opts)
   end
 
   local root = state.get_root()
-  state.set_root(root)
-  state.ensure_sessions_loaded(root)
+  local saved_sessions = state.ensure_sessions_loaded(root)
 
   local cursor = vim.api.nvim_win_get_cursor(0)
   local row = cursor[1]
@@ -637,7 +654,6 @@ function M.add_current_location(opts)
     }
   end
 
-  local session = state.current()
   if not session then
     session = sessions.create({
       root = root,
@@ -649,10 +665,7 @@ function M.add_current_location(opts)
   end
 
   local raw_frames = session.raw_frames or {}
-  local insert_idx
-  if type(opts.index) == 'number' and opts.index >= 1 and opts.index <= #raw_frames + 1 then
-    insert_idx = math.floor(opts.index)
-  else
+  if not insert_idx then
     local pos = opts.position or M.config.add_position or 'after_active'
     local active_idx = session.active_index or 0
     local active_frame = (active_idx > 0 and session.frames) and session.frames[active_idx] or nil
@@ -675,14 +688,7 @@ function M.add_current_location(opts)
     end
   end
 
-  if insert_idx < 1 then
-    insert_idx = 1
-  end
-  if insert_idx > #raw_frames + 1 then
-    insert_idx = #raw_frames + 1
-  end
-
-  local ok, err = sessions.add_frame(session, frame_data, insert_idx, state.raw.sessions)
+  local ok, err = sessions.add_frame(session, frame_data, insert_idx, saved_sessions)
   if not ok then
     vim.notify('Unwind: Failed to add location: ' .. tostring(err or 'persistence error'), vim.log.levels.ERROR)
     return
@@ -691,6 +697,9 @@ function M.add_current_location(opts)
   local inserted_raw_frame = session.raw_frames[insert_idx]
 
   M.rebuild_derived(session)
+  if state.current() ~= session then
+    return
+  end
 
   local buffer_mod = require('unwind.buffer')
 

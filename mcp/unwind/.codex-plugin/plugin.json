@@ -1,0 +1,6 @@
+{
+  "name": "unwind",
+  "version": "0.1.0",
+  "description": "Read a Neovim walkthrough snapshot and propose editable Unwind steps.",
+  "mcpServers": "./.mcp.json"
+}

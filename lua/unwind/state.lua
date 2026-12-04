@@ -5,6 +5,7 @@ local persistence = require('unwind.persistence')
 local sessions = require('unwind.sessions')
 
 local M = {}
+local root_override
 
 --- Map of project root -> list of saved sessions
 M.sessions_by_root = {}
@@ -22,6 +23,7 @@ M.raw = {
 --- Reset all in-memory runtime state and cached sessions across roots
 --- Used for test isolation and complete state resets without modifying disk contents
 function M.reset()
+  root_override = nil
   M.raw.root = nil
   M.raw.sessions = {}
   M.raw.sessions_loaded = false
@@ -45,13 +47,14 @@ end
 --- Get current active project root
 ---@return string
 function M.get_root()
-  return (M.raw.active_session and M.raw.active_session.root) or M.raw.root or vim.fs.normalize(vim.fn.getcwd())
+  return (M.raw.active_session and M.raw.active_session.root) or root_override or vim.fs.normalize(vim.fn.getcwd())
 end
 
---- Set current active project root
+--- Set an explicit project root for callers without an active session.
 ---@param root string
 function M.set_root(root)
   local norm = vim.fs.normalize(root)
+  root_override = norm
   M.raw.root = norm
 end
 

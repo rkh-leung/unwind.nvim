@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "unwind": {
+      "command": "python3",
+      "cwd": ".",
+      "args": ["-I", "-S", "server.py"],
+      "env_vars": ["UNWIND_EXCHANGE"]
+    }
+  }
+}

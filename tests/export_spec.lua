@@ -829,6 +829,7 @@ do
     local result = export.build(session, { mode = mode })
     assert_eq(result.manifest.unavailable_sources, 0)
     assert_eq(result.manifest.extracted_methods[1].source_type, 'buffer (unsaved)')
+    assert_true(table.concat(result.lines, '\\n'):find('buffer (unsaved)', 1, true) ~= nil)
   end
   vim.api.nvim_buf_delete(buf, { force = true })
 end
@@ -856,6 +857,64 @@ do
     assert_true(report.warnings[1]:find('Frame ' .. warning_frame, 1, true))
     assert_true(report.warnings[1]:find('unrelated', 1, true))
   end
+end
+
+print('--> Markdown command and sidebar E support independent scopes and source detail...')
+do
+  unwind.clear()
+  local session = sessions.create({
+    root = test_root,
+    filter_enabled = true,
+    frames = {
+      { file = proj_file1, line = 2, method = 'find_user' },
+      { file = vendor_file, line = 2, method = 'vendor_helper' },
+      { file = proj_file1, line = 2, method = 'find_user', origin = 'manual' },
+      { file = missing_file, line = 2 },
+    },
+  })
+  unwind.activate_session(session)
+  local function report()
+    return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n')
+  end
+  local function run(command)
+    vim.cmd(command)
+    assert_eq(vim.bo.filetype, 'markdown')
+    return report()
+  end
+  local bare = run('UnwindExport')
+  assert_eq(run('UnwindExport full'), bare)
+  assert_eq(run('UnwindExport full all'), bare)
+  assert_true(bare:find('Frames included: 4', 1, true) ~= nil)
+  assert_true(bare:find('Export scope: all committed frames', 1, true) ~= nil)
+  assert_true(bare:find('Source detail: methods', 1, true) ~= nil)
+  assert_true(bare:find('vendor_helper', 1, true) ~= nil)
+  assert_true(bare:find('[manual]', 1, true) ~= nil)
+  assert_true(bare:find('Source file unavailable', 1, true) ~= nil)
+  local visible = run('UnwindExport full visible')
+  assert_eq(run('UnwindExport visible'), visible)
+  assert_true(visible:find('Frames included: 3', 1, true) ~= nil)
+  assert_true(visible:find('vendor_helper', 1, true) == nil)
+  local compact = run('UnwindExport compact')
+  assert_eq(run('UnwindExport compact visible'), compact)
+  assert_true(compact:find('Source detail: declarations', 1, true) ~= nil)
+  local all_compact = run('UnwindExport compact all')
+  assert_true(all_compact:find('4/4 frames included', 1, true) ~= nil)
+  assert_true(all_compact:find('### S1', 1, true) ~= nil)
+  local side = require('unwind.sidebar')
+  side.open(session)
+  vim.api.nvim_set_current_win(side.get_sidebar_win())
+  vim.fn.maparg('E', 'n', false, true).callback()
+  assert_eq(report(), bare)
+  print('--> Complete and execute exports in the active filtered session with Ex modifiers')
+  for _, prefix in ipairs({ '', 'silent ', 'silent! keepalt ', '0verbose ', 'set number | silent ' }) do
+    local command = prefix .. 'UnwindExport'
+    assert_eq(table.concat(vim.fn.getcompletion(command .. ' c', 'cmdline'), ','), 'compact', command)
+    assert_eq(table.concat(vim.fn.getcompletion(command .. ' compact ', 'cmdline'), ','), 'all,visible', command)
+    assert_eq(table.concat(vim.fn.getcompletion(command .. ' full v', 'cmdline'), ','), 'visible', command)
+    assert_eq(#vim.fn.getcompletion(command .. ' mcp ', 'cmdline'), 0, command)
+  end
+  assert_eq(run('silent! keepalt UnwindExport full visible'), visible)
+  assert_eq(pcall(export.build, session, { scope = 'wrong' }), false)
 end
 
 isolated.cleanup()

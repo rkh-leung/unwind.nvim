@@ -474,10 +474,13 @@ function M.update_chrome(session, win)
   end
 
   local title = (session.name or 'Untitled'):gsub('%%', '%%%%')
+  local origins = { imported = 'Imported stack trace', walkthrough = 'Generated code walkthrough' }
+  local label = origins[session.origin] or 'Unwind'
   local filter_str = session.filter_enabled and ' [filtered]' or ''
   local checkout_str = session.checkout_changed and ' [checkout changed]' or ''
   local winbar_text = string.format(
-    " %%<Unwind: %s%s%s%%=%%{&modified ? '[+]  ' : ''}%%#UnwindSidebarMuted#? keys ",
+    " %s: %%<%s%s%s%%=%%{&modified ? '[+]  ' : ''}%%#UnwindSidebarMuted#? keys ",
+    label,
     title,
     filter_str,
     checkout_str
@@ -823,6 +826,9 @@ function M.synchronize(buf, session, opts)
     vim.notify('Unwind: Sync failed: ' .. tostring(err), vim.log.levels.ERROR)
     return false
   end
+  if state.current() ~= session then
+    return true
+  end
 
   vim.bo[buf].modified = false
   session_actions.refresh_active_presentation(session, true)
@@ -933,7 +939,7 @@ function M.setup_keymaps(buf)
 
   bind('E', 'E', 'Export session to Markdown', function()
     local s = get_active_session()
-    require('unwind').export(s, nil, true)
+    require('unwind').export(s, { mode = 'full', scope = 'all' }, true)
   end)
 
   bind({ '/', '<leader>f' }, '/ or <leader>f', 'Search frames', function()

@@ -8,7 +8,7 @@ Debugging sessions are managed via a persistent session manager (`<leader>w`), i
 
 Two saved sessions can be selected for a read-only comparison. The report shows where their ordered paths diverge and uses recorded checkout metadata and source fingerprints to explain differences.
 
-The plugin requires zero external binary dependencies for core Unwind (no external Rust, Go, or Python binaries, and no RPC servers). Interactive imports, session persistence, and Tree-sitter source checks run in-process. Checkout provenance uses Git when available, and integrations can request a separate Neovim parser worker. Optional language source enrichment (e.g. Ruby gems and stdlib resolution) optionally queries the project's local language runtime once to discover exact installed library paths.
+Core editing, parsing, and persistence run in Neovim. Checkout provenance uses Git when available, and Ruby source enrichment can query the local Ruby executable. Integrations can request a separate Neovim parser worker. The optional walkthrough chat launches Codex CLI, and its metadata server uses Python over stdio. [Walkthrough MCP reference](mcp.md)
 
 ---
 
@@ -48,6 +48,8 @@ unwind.nvim/
 │   ├── events.lua       # Monotonic event bus for session state changes
 │   ├── location.lua     # Tree-sitter function resolver and cursor extraction
 │   ├── sidebar.lua      # Persistent right-hand call-trace sidebar
+│   ├── walkthrough.lua # Session chat and external exchange lifecycle
+│   ├── attachment.lua  # Committed frame selection and proposal validation
 │   ├── parser.lua       # Stacktrace pattern matcher with ring buffer
 │   ├── path.lua         # Canonical path and filesystem stat cache
 │   ├── collector.lua    # Frame aggregation, deduplication, and vendor filtering
@@ -55,9 +57,9 @@ unwind.nvim/
 │   ├── text.lua         # UTF-8 safe display width truncation
 │   ├── ui.lua           # Floating UI modals and prompts
 │   └── resolvers/       # Multi-tiered path resolution subsystem
-│       ├── init.lua     # Central resolver chain (workspace -> mappings -> language)
-│       ├── workspace.lua # Workspace path normalizer and container prefix stripper
+│       ├── common.lua   # Shared resolver utilities
 │       └── ruby/        # Ruby environment detection, gems, git gems, and stdlib resolver
+├── mcp/unwind/         # Codex plugin manifest and Python stdio server
 ├── scripts/
 │   ├── test.sh          # Headless test runner in isolated environment
 │   └── benchmark.sh     # Headless benchmark runner in isolated environment
@@ -85,7 +87,9 @@ unwind.nvim/
     ├── trace_alignment_spec.lua
     ├── trace_compare_spec.lua
     ├── sidebar_spec.lua
-    └── state_spec.lua
+    ├── state_spec.lua
+    ├── attachment_spec.lua
+    └── walkthrough*_spec.lua
 ```
 
 ### End-to-End Execution Flow
@@ -94,7 +98,7 @@ unwind.nvim/
 [Clipboard (+)] or [Visual Selection] or [Log File]
                         │
                         ▼
-               unwind.ingest(text)
+               unwind.ingest*()
                         │
                         ▼
                parser.parse(text)
@@ -109,7 +113,7 @@ unwind.nvim/
          └── Group frames & determine primary fault line
                         │
                         ▼
-             sessions.new_working(...)  --> Transmit to active_session
+             sessions.prepare_create(...)  --> activate captured session
                         │
                         ▼
              unwind.jump_to_frame(1)
@@ -127,28 +131,7 @@ unwind.nvim/
 ## 2. Component Deep Dive
 
 ### 2.1 Entry Point (`plugin/unwind.lua`)
-- Registers user commands:
-  - `:Unwind`: Ingests stacktrace from an optional file argument or opens an interactive paste scratchpad.
-  - `:UnwindFile`: Ingests stacktrace from a specified file path.
-  - `:UnwindInput`: Opens an interactive scratchpad window to paste/type a stacktrace.
-  - `:UnwindClipboard`: Ingests trace from the `+` register.
-  - `:UnwindSelection`: Ingests visually selected text (`range = true`).
-  - `:UnwindMenu`: Opens the persistent session manager (`<leader>w`).
-  - `:UnwindCompare`: Selects two saved sessions from the current project and opens their comparison.
-  - `:UnwindSidebar`: Toggles the persistent right-hand call-trace sidebar.
-  - `:UnwindNext`: Cycles forward to the next stack frame (`]u`).
-  - `:UnwindPrev`: Cycles backward to the previous stack frame (`[u`).
-  - `:UnwindNextFile`: Cycles forward directly to the next unique file (`]f`).
-  - `:UnwindPrevFile`: Cycles backward directly to the previous unique file (`[f`).
-  - `:UnwindToggleFilter`: Toggles vendor / out-of-workspace library filtering while preserving active context.
-  - `:UnwindQuickfix`: Exports active stacktrace frames to Neovim's quickfix list.
-  - `:UnwindExport`: Exports all committed frames by default. Compact mode uses the visible frames and extracts declarations.
-  - `:UnwindLocation` and `:UnwindReplace`: Review checkout and source telemetry or replace a frame at the source cursor.
-  - `:UnwindRuntimeRevision`: Set or clear the runtime commit associated with a trace.
-  - `:UnwindClear`: Clears all extmarks, hides sidebar, and deactivates active session non-destructively.
-  - `:UnwindRubyInfo`: Displays diagnostic information about the detected Ruby environment, managers, and gem roots.
-  - `:UnwindAnnotate`: Prompts user to annotate the active debugging frame with a note.
-- Installs default keymaps with tracked ownership in `_installed_keymaps`.
+The runtime entry point registers Ex commands and lazily delegates to the Lua facade or the walkthrough module. Calling `setup()` installs the global keymaps and tracks which mappings Unwind owns. The [command reference](../README.md#command-reference) and [Vim help](unwind.txt) list the current commands.
 
 ### 2.2 Core Controller & State (`lua/unwind/init.lua`)
 `init.lua` orchestrates session management and navigation:
@@ -170,7 +153,7 @@ Key invariants & responsibilities:
 
 ### 2.3 Persistent Sessions Store (`lua/unwind/sessions.lua`)
 - **Storage Scope**: Sessions are persisted per project root in `stdpath("state")/unwind/<sha256(root)>.json`.
-- **Stable Debugging Facts Only**: Persists session identity, timestamps, filter state, optional session note, runtime SHA, and per-repository checkout baselines. Frames retain their recorded coordinates, method, origin, and optional annotation, checkout override, line and method fingerprints, and the first recorded location. Verified shifts appear as live previews and sync persists them together with any staged trace edits. Runtime buffer and window IDs, extmarks, availability, and active indices are rebuilt in memory.
+- **Stable Debugging Facts Only**: Persists session identity, timestamps, filter state, optional origin, session note, runtime SHA, and per-repository checkout baselines. Frames retain their recorded coordinates, method, origin, and optional annotation, checkout override, line and method fingerprints, and the first recorded location. Verified shifts appear as live previews and sync persists them together with any staged trace edits. Runtime buffer and window IDs, extmarks, availability, and active indices are rebuilt in memory.
 - **Transactional Persistence**: `save_working()`, `rename()`, `delete()`, and frame deletion perform in-memory rollback if disk write fails.
 - **Atomic File Writes and Conflicts**. Validates the snapshot before saving, checks for concurrent changes under a project lock, and atomically replaces the file. The [architecture guide](ARCHITECTURE.md) describes recovery across writers and legacy state.
 
@@ -212,9 +195,13 @@ The session manager and `:UnwindCompare` use `vim.ui.select` to choose a baselin
 
 Matching uses the repository path, recorded coordinates, origin, and known method or column hints. The ordered alignment retains repeat occurrences. Additions and removals, source discrepancies, and checkout changes appear in a read-only split. Its header shows recorded runtime revisions and primary checkouts. The report shows the first difference with surrounding rows and a separate first imported sequence difference. That summary skips manual steps. The active session, staged edits, and saved sessions remain intact.
 
+### 2.9 Walkthrough chat and external exchanges
+
+The editor captures committed frame metadata and seeds the attachment selection from the visible trace. The bundled chat starts a Codex subprocess for each approved turn. External hosts read an exchange explicitly published from Neovim. Both paths validate proposals against the approved snapshot and open the selected steps as a new unsaved session with local source checks. [Architecture](ARCHITECTURE.md#walkthrough-attachments-and-proposals) · [MCP reference](mcp.md)
+
 ## 3. Configuration & Keybindings
 
-All default leader keymaps follow single-key bindings:
+See the [configuration reference](../README.md#configuration) for defaults and the [Lua API reference](api.md) for setup and integration signatures.
 
 | Action | Command | Default Keymap | Description |
 |---|---|---|---|
@@ -227,6 +214,7 @@ All default leader keymaps follow single-key bindings:
 | Previous File | `:UnwindPrevFile` | `[f` | Jump directly to previous unique file |
 | Toggle Sidebar | `:UnwindSidebar` | - | Toggle persistent call-trace sidebar |
 | Toggle Filter | `:UnwindToggleFilter` | - | Toggle hiding/showing vendor & external frames |
-| Quickfix Export | `:UnwindQuickfix` | - | Export stack frames to Neovim's quickfix list |
-| Markdown Export | `:UnwindExport` | `E` (sidebar) | Export active debugging session to Markdown buffer |
+| Quickfix | `:UnwindQuickfix` | - | Open visible committed frames in Neovim's quickfix list |
+| Markdown Export | `:UnwindExport` | `E` (sidebar) | Open a full report of all committed frames by default |
+| Walkthrough | `:UnwindWalkthrough[!]` | - | Open Codex chat for the active trace or free-text mode |
 | Clear Telemetry | `:UnwindClear` | - | Clear active decorations and deactivate session |

@@ -1,0 +1,89 @@
+# Unwind Lua API
+
+Load the facade with `local unwind = require("unwind")`. The following inventory covers its exported names and the editor commands' Lua equivalents. See the [README](../README.md#configuration) for setup defaults, [Vim help](unwind.txt) for Ex commands, and the [MCP reference](mcp.md) for host tools.
+
+## Setup, ingestion, and sessions
+
+| Call | Behavior |
+| --- | --- |
+| `setup(opts?)` | Validate options, merge them into the current configuration, and install global Normal-mode mappings. An `ignore_patterns` list replaces the previous list. Use `keymaps = false` to remove Unwind's global mappings. |
+| `ingest(text, interactive?)` | Parse text and activate a session rooted at the current working directory. Reuse existing trace views. |
+| `ingest_clipboard(interactive?)` | Read the `+` register and activate the imported trace with a sidebar. |
+| `ingest_file(path, interactive?)` | Import a trace file and activate it with a sidebar. Source resolution uses the working directory. |
+| `ingest_range(first, last, interactive?)` | Import inclusive, one-based lines from the current buffer and activate the new trace with a sidebar. |
+| `ingest_selection(interactive?)` | Import the full lines covered by the stored visual selection and activate the new trace with a sidebar. |
+| `open_input()` | Open the paste window. Submission calls `ingest`. |
+| `unwind(file?, interactive?)` | Dispatch to file import or open the paste window for a blank or omitted argument. |
+| `new_session()` | Create and activate an empty untitled session. Return it if activation succeeds. |
+| `activate_session(session, capture_context?)` | Rebuild and open an existing Unwind session, then select its active frame. Returns `false` when staged edits prevent a switch. Omit the internal capture context in integrations. |
+| `prompt_save_session(session)` | Prompt for a name and save an untitled session. Use the menu to rename an already saved session. |
+| `menu()` | Toggle the session manager. |
+| `compare_saved_traces()` | Prompt for two saved sessions in the current project and open an ordered comparison. |
+| `clear()` | Clear the active session and trace presentation. Saved sessions stay available through the menu. |
+
+The `ingest*` functions return the session on immediate success. With `interactive = true`, source review can be deferred and the immediate result can be `nil`. Use `session_activated` to observe activation. Invalid input or staged edits can also prevent an import. The `unwind()` dispatcher does not return the imported session.
+
+## Views, navigation, and frame changes
+
+| Call | Behavior |
+| --- | --- |
+| `open_sidebar()`, `toggle_sidebar()` | Show or toggle the current tab's sidebar for the active trace. |
+| `open_buffer()` | Show the shared trace buffer in the current window. Creates an empty session if needed. |
+| `jump_to_frame(index)` | Select a one-based visible frame. Returns two booleans for selection and whether source opened. Unavailable or stale source can leave the frame selected. |
+| `jump_to_file(index)` | Jump by one-based index in the current list of distinct files. Returns a boolean. |
+| `next()`, `prev()`, `next_file()`, `prev_file()` | Cycle through visible frames or distinct files. |
+| `add_current_location(opts?)` | Capture the current source location. `opts.position` accepts `after_active`, `before_active`, or `end`. An explicit `opts.index` must be an integer from 1 through the committed frame count plus one, including hidden frames. Invalid indices leave the trace unchanged. |
+| `annotate(index_or_frame?, session?)` | Prompt for a one-line note. A visible index defaults to the active frame. A frame table identifies the frame directly. Submit an empty note to remove it. |
+| `move_frame_in_session(session, from, to)`, `delete_frame_from_session(session, index)` | Move or remove a committed frame using visible indices. |
+| `replace_frame_in_session(session, index)`, `replace_location(index?)` | Replace a visible frame with the source cursor location. The latter uses the active session and defaults to its active frame. |
+| `show_location(index?)` | Display the recorded location and checkout details for a visible frame or the active frame. |
+| `set_runtime_revision(sha)` | Store a full Git commit SHA. Pass an empty string to clear it. |
+| `toggle_filter()`, `reapply_filter()` | Toggle vendor filtering or recompute the visible projection from the current filter. |
+| `refresh_availability(interactive?)` | Recheck path resolution and checkout details. Pass `true` to allow probes and larger reviews to run in the background. |
+| `ruby_info()` | Show Ruby environment and source discovery diagnostics. |
+
+Frame edits operate on committed rows. Resolve staged trace edits before an action that changes the rows or switches sessions. Source and frame coordinates are one-based, with byte columns.
+
+## Search and reports
+
+| Call | Behavior |
+| --- | --- |
+| `get_frames(opts?)` | Return normalized items for the active session or `opts.session`. Set `opts.all` to include hidden frames. Returns an empty list without a session. |
+| `search(opts?)` | Search committed frames in the active session. Accepts `all`, `picker`, and `picker_opts`. Per-call picker options override the setup options. |
+| `quickfix()` | Populate and open Neovim's quickfix list for the current frame view. Honors `autoread` for outdated clean buffers and omits jump targets for buffers that stay outdated. |
+| `export(session?, opts?, interactive?)` | Open a Markdown buffer. Defaults to the active session. `opts.mode` is `full` or `compact`. `opts.scope` is `all` or `visible`. Full defaults to all committed frames and compact defaults to visible committed frames. `opts.fallback_context_lines` overrides the setup value. Returns the buffer number on immediate success, `-1` if no report buffer can be opened, or `nil` when deferred. Use `:UnwindExport mcp` for attachment inspection. |
+
+Each search item has `index`, `raw_index`, `uid`, `file`, `resolved_path`, `line`, `col`, `method`, `origin`, `note`, `available`, `display`, `frame`, and `session`. Some fields can be absent. `index` is the position in the returned list and `raw_index` identifies the committed position at collection time. `frame` and `session` are live references. Read them as data and use the editor APIs for mutations.
+
+## Extensions and lifecycle
+
+- `register_picker(name, callback)`, `get_picker(name)`, and `unregister_picker(name)` manage a searchable picker backend. A picker callback receives `(items, actions, opts)`. Its `actions.jump(item)`, `actions.annotate(item)`, and `actions.delete(item)` re-resolve the item by identity and ignore it after a session switch. Jump requires the item to be currently visible.
+- `register_resolver(name, resolver)`, `register_ui_component(name, component)`, and `register_exporter(name, exporter)` store named extensions. Use `unregister_resolver(name)`, `unregister_ui_component(name)`, or `unregister_exporter(name)` to remove them. The resolver must expose `resolve(frame, root)`, the exporter must expose `export(session, opts)`, and the UI component must be a table. The built-in workflows use their own resolver, UI, and report pipelines. Consumers retrieve these registrations from `unwind.hooks.get_resolver`, `unwind.hooks.get_ui_component`, or `unwind.hooks.get_exporter` and invoke them directly.
+- `unwind.hooks.events` lists recognized events and `unwind.hooks.list()` lists registered names by category. `unwind.hooks.clear_all()` resets the extension registries, primarily for tests. Event subscriptions are managed separately.
+- `on_event(event, callback)` returns a listener ID. The callback receives a session table. `off_event(event, id)` removes that listener. Delivery is synchronous, and listener errors are caught. If a listener switches sessions after a commit, the original mutation is retained and its UI updates yield to the active session. Schedule follow-on editor actions with `vim.schedule()` when they need the initiating operation to finish first.
+
+| Event | When it fires |
+| --- | --- |
+| `session_created` | A new session object is created, including imports and opened walkthrough drafts. This can precede activation. |
+| `session_activated` | The session is set active through activation or text ingest. The initial frame jump follows the event. |
+| `session_changed` | A committed update emits it, including frame changes, filter changes, saved session metadata changes, and runtime revision updates. |
+| `session_deleted` | A saved session is removed successfully. |
+
+## Parser worker
+
+`parse_async(text, callback?)` parses raw text in a headless Neovim worker and calls back with `(frames, err)`. Error delivery uses `nil, err`. The result contains parser frames and the worker uses parser defaults. The session ingest pipeline applies its own configuration, source review, and activation.
+
+Save the returned process handle for `cancel_parse_async(handle?)`. Omit the handle to cancel the current worker. Starting a new nonempty parse replaces an in-flight worker. Empty input or a worker launch failure can return no handle, with the result still delivered through the callback.
+
+## Facade helpers and compatibility
+
+| Export | Purpose |
+| --- | --- |
+| `config` | Current merged configuration. Use `setup` to validate and apply options. |
+| `state` | Legacy state table proxy. Exposes `active_session`, `sessions`, `sessions_loaded`, `root`, and active-session fields. Use the facade's actions to update sessions. |
+| `ensure_sessions_loaded(root?)` | Load or select the cached saved-session list for a project. The facade returns no list. |
+| `check_file_availability(path, root)` | Resolve a path with configured mappings. Returns availability and the path considered. |
+| `rebuild_derived(session)` | Recompute the session's runtime projection and availability. |
+| `install_keymaps(keymaps, force?)`, `_installed_keymaps` | Install or remove global maps and expose the installed-map tracking list for compatibility. Use `setup` for normal configuration. |
+
+`unwind.walkthrough` implements the walkthrough commands with `preview(plain?, new_chat?)`, `start()`, `open(exchange_id?)`, `close(exchange_id?)`, and `export()`. Call the Ex commands for the editor workflow. `unwind.attachment` and other implementation modules are described in the [architecture guide](ARCHITECTURE.md).

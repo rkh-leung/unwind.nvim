@@ -9,6 +9,7 @@ local parser = require('unwind.parser')
 local navigation = require('unwind.navigation')
 local git = require('unwind.git')
 local revisions = require('unwind.revisions')
+local state = require('unwind.state')
 
 local function get_sidebar()
   return require('unwind.sidebar')
@@ -126,27 +127,30 @@ function M.reapply_filter(session, config)
   if #session.frames == 0 then
     session.active_index = 0
     session.active_file_index = 0
-    get_sidebar().render(session)
+    if state.current() == session then
+      get_sidebar().render(session)
+    end
     return
   end
 
-  local new_active_index = nil
+  local new_active_index, matching_coordinate
   if prev_frame then
     for idx, f in ipairs(session.frames) do
-      if
-        f == prev_frame
-        or (
-          f.resolved_path == prev_frame.resolved_path
-          and f.line == prev_frame.line
-          and f.col == prev_frame.col
-          and f.method == prev_frame.method
-        )
-      then
+      if f == prev_frame or (prev_frame.uid and f.uid == prev_frame.uid) then
         new_active_index = idx
         break
       end
+      if not matching_coordinate
+        and f.resolved_path == prev_frame.resolved_path
+        and f.line == prev_frame.line
+        and f.col == prev_frame.col
+        and f.method == prev_frame.method
+      then
+        matching_coordinate = idx
+      end
     end
   end
+  new_active_index = new_active_index or matching_coordinate
 
   if not new_active_index then
     if prev_idx > 0 then
@@ -164,7 +168,9 @@ function M.reapply_filter(session, config)
     session.active_file_index = 1
   end
 
-  get_sidebar().render(session)
+  if state.current() == session then
+    get_sidebar().render(session)
+  end
 end
 
 --- Toggle vendor / library filtering for active session
@@ -184,6 +190,9 @@ function M.toggle_filter(session, saved_sessions, config)
   end
 
   M.reapply_filter(session, config)
+  if state.current() ~= session then
+    return
+  end
 
   if #session.frames == 0 then
     vim.notify('Unwind: All frames were filtered out as vendor/external files.', vim.log.levels.WARN)
@@ -208,6 +217,9 @@ end
 ---@param session table
 ---@param trace_already_rendered? boolean
 function M.refresh_active_presentation(session, trace_already_rendered)
+  if state.current() ~= session then
+    return
+  end
   if not session or not session.frames or #session.frames == 0 then
     decorator.clear()
     if not trace_already_rendered then
@@ -401,8 +413,10 @@ function M.replace_frame_in_session(session, frame_idx, saved_sessions, config)
   for index, frame in ipairs(session.frames) do
     if frame == target_frame then
       session.active_index = index
-      get_sidebar().render(session)
-      navigation.jump_to_frame(session, index)
+      if state.current() == session then
+        get_sidebar().render(session)
+        navigation.jump_to_frame(session, index)
+      end
       return true
     end
   end
@@ -499,6 +513,9 @@ function M.annotate_frame_in_session(session, frame_idx_or_target, note_text, sa
   end
 
   M.rebuild_derived(session, config)
+  if state.current() ~= session then
+    return true
+  end
   get_sidebar().render(session)
 
   -- Find where the frame is in derived frames now
@@ -555,8 +572,7 @@ function M.delete_frame_from_session(session, frame_idx, saved_sessions, config)
   if #session.frames == 0 then
     session.active_index = 0
     session.active_file_index = 0
-    decorator.clear()
-    get_sidebar().render(session)
+    M.refresh_active_presentation(session)
   else
     local new_index = nil
     if previous_active_frame and previous_active_frame ~= target_frame then
@@ -572,8 +588,12 @@ function M.delete_frame_from_session(session, frame_idx, saved_sessions, config)
       new_index = math.max(1, math.min(frame_idx, #session.frames))
     end
 
-    get_sidebar().render(session)
-    navigation.jump_to_frame(session, new_index)
+    if state.current() == session then
+      get_sidebar().render(session)
+      navigation.jump_to_frame(session, new_index)
+    else
+      session.active_index = new_index
+    end
   end
 end
 

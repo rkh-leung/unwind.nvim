@@ -89,6 +89,7 @@ function M.serialize_session(session)
   return {
     id = session.id,
     name = session.name or 'Untitled',
+    origin = session.origin,
     note = session.note,
     primary_repo = session.primary_repo,
     checkout_revisions = session.checkout_revisions,
@@ -391,6 +392,22 @@ function M.load(root)
     if type(note) ~= 'string' or vim.trim(note) == '' then
       note = nil
     end
+    local origin = s_data.origin
+    if origin ~= 'imported' and origin ~= 'walkthrough' then
+      origin = nil
+      if note == 'Generated walkthrough of :UnwindClipboard' then
+        origin = 'walkthrough'
+      else
+        for _, frame in ipairs(frames) do
+          if frame.source_kind == 'walkthrough' then
+            origin = 'walkthrough'
+            break
+          elseif frame.origin == 'stacktrace' then
+            origin = 'imported'
+          end
+        end
+      end
+    end
     local checkout_revisions = {}
     if type(s_data.checkout_revisions) == 'table' then
       for repo, value in pairs(s_data.checkout_revisions) do
@@ -403,6 +420,7 @@ function M.load(root)
       id = unique((type(s_data.id) == 'string' and s_data.id ~= '') and s_data.id or ('legacy_' .. s_idx), ids),
       name = unique(vim.trim(s_data.name), names),
       note = note,
+      origin = origin,
       primary_repo = checkout_revisions[s_data.primary_repo] and s_data.primary_repo or nil,
       checkout_revisions = next(checkout_revisions) and checkout_revisions or nil,
       runtime_sha = git.sha(s_data.runtime_sha),

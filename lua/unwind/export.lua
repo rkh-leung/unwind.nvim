@@ -88,7 +88,9 @@ local function render_compact(manifest, session, ctx, frames, file_paths, rows, 
       manifest.included_frames,
       manifest.total_frames
     ),
-    'Declarations reflect local source. Manual frames are investigation steps.',
+    'Export scope: ' .. manifest.scope_label,
+    'Source detail: declarations from local source',
+    'Manual frames are investigation steps.',
     '',
   }
   append_revisions(lines, session, ctx)
@@ -143,7 +145,7 @@ local function render_compact(manifest, session, ctx, frames, file_paths, rows, 
 
   vim.list_extend(lines, { '', '## Signatures', '' })
   for _, method in ipairs(methods) do
-    local origin = method.source_type == 'buffer (unsaved)' and ' (unsaved buffer)' or ''
+    local origin = method.source_type ~= 'disk' and (' (' .. method.source_type .. ')') or ''
     table.insert(lines, string.format('### S%d F%d:%d%s', method.id, method.file_id, method.start_line, origin))
     table.insert(lines, '')
     local fence = get_safe_fence(method.code)
@@ -176,12 +178,17 @@ function M.build(session, opts, checkouts, work)
   if opts.mode ~= nil and opts.mode ~= 'compact' and opts.mode ~= 'full' then
     error('Unwind: Export mode must be full or compact.', 2)
   end
+  if opts.scope ~= nil and opts.scope ~= 'all' and opts.scope ~= 'visible' then
+    error('Unwind: Export scope must be all or visible.', 2)
+  end
   local compact = opts.mode == 'compact'
   local root = session.root or vim.fs.normalize(vim.fn.getcwd())
   local filter_enabled = session.filter_enabled == true
   local raw_frames = session.raw_frames or {}
   local total_frames = #raw_frames
-  local included_frames = compact and filter_enabled and (session.frames or {}) or raw_frames
+  local scope = opts.scope or (compact and 'visible' or 'all')
+  local scope_label = scope == 'all' and 'all committed frames' or 'sidebar-visible committed frames'
+  local included_frames = scope == 'visible' and filter_enabled and (session.frames or {}) or raw_frames
   local included_count = #included_frames
   local excluded_count = math.max(0, total_frames - included_count)
 
@@ -202,6 +209,8 @@ function M.build(session, opts, checkouts, work)
     session_name = session_name,
     project_name = project_name,
     filter_enabled = filter_enabled,
+    scope = scope,
+    scope_label = scope_label,
     total_frames = total_frames,
     included_frames = included_count,
     excluded_frames = excluded_count,
@@ -218,7 +227,8 @@ function M.build(session, opts, checkouts, work)
   table.insert(lines, string.format('Session: %s', session_name))
   table.insert(lines, string.format('Project: %s', project_name))
   table.insert(lines, 'Sidebar filter: ' .. sidebar_filter)
-  table.insert(lines, 'Export scope: all committed frames')
+  table.insert(lines, 'Export scope: ' .. scope_label)
+  table.insert(lines, 'Source detail: methods and context excerpts from local source')
   table.insert(lines, '')
   if not compact then
     append_revisions(lines, session, git_ctx)
@@ -698,9 +708,10 @@ function M.export_in_background(session, opts, checkouts, is_current, complete)
     end,
   }
   local worker = coroutine.create(function()
-    local snapshot = vim.tbl_extend('force', {}, session, {
-      raw_frames = vim.deepcopy(session.raw_frames),
-    })
+    local snapshot = vim.tbl_extend('force', {}, session, vim.deepcopy({
+      raw_frames = session.raw_frames,
+      frames = session.frames,
+    }))
     work.checkpoint()
     M.export_to_buffer(snapshot, opts, checkouts, work)
   end)

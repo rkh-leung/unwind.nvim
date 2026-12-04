@@ -119,6 +119,56 @@ local report = export.build(session)
 has(table.concat(report.lines, '\n'), 'Current line: 4 (unchanged method)')
 assert(report.manifest.unavailable_sources == 1)
 
+print('--> Native quickfix jumps use the source that was checked')
+for _, scenario in ipairs({
+  { name = 'autoread reloads a clean buffer', autoread = true, valid = 1, line = 5 },
+  { name = 'a clean buffer with noautoread is left alone', autoread = false, valid = 0 },
+  { name = 'an edited buffer keeps its unsaved source', autoread = true, edited = true, valid = 1, line = 5 },
+}) do
+  api.nvim_set_current_win(source_win)
+  write(shifted)
+  vim.cmd('edit!')
+  vim.bo[source].autoread = scenario.autoread
+  local before = vim.uv.fs_stat(file).mtime.sec
+  local moved = vim.list_extend({ '-- another insertion' }, shifted)
+  if scenario.edited then
+    api.nvim_buf_set_lines(source, 0, -1, false, moved)
+  else
+    write(moved)
+    assert(vim.uv.fs_utime(file, before + 2, before + 2))
+    assert(api.nvim_buf_get_lines(source, 3, 4, false)[1] == method[2], scenario.name)
+  end
+
+  vim.cmd.UnwindQuickfix()
+  local entry = vim.fn.getqflist()[1]
+  assert(entry.valid == scenario.valid, scenario.name .. ': incorrect quickfix validity')
+  if scenario.line then
+    assert(entry.lnum == scenario.line, scenario.name .. ': incorrect quickfix coordinate')
+    vim.cmd.cfirst()
+    assert(
+      api.nvim_get_current_buf() == source and api.nvim_get_current_line() == method[2],
+      scenario.name .. ': native quickfix jump landed on different text'
+    )
+  else
+    assert(entry.bufnr == 0 and entry.text:find('[STALE]', 1, true), scenario.name)
+    assert(api.nvim_buf_get_lines(source, 3, 4, false)[1] == method[2], scenario.name)
+    api.nvim_set_current_win(source_win)
+    local cursor = api.nvim_win_get_cursor(source_win)
+    pcall(vim.cmd.cfirst)
+    assert(
+      api.nvim_get_current_buf() == source and vim.deep_equal(api.nvim_win_get_cursor(source_win), cursor),
+      scenario.name .. ': the invalid entry should have no jump target'
+    )
+  end
+  assert(vim.bo[source].modified == (scenario.edited == true), scenario.name)
+  assert(disk_frame().line == 2, 'Quickfix must leave committed coordinates alone')
+  vim.cmd.cclose()
+end
+api.nvim_set_current_win(source_win)
+write(shifted)
+vim.cmd('edit!')
+vim.bo[source].autoread = true
+
 print('--> A stale preview and an unsaved source edit each prevent syncing')
 api.nvim_buf_set_lines(source, 4, 5, false, { '  return total + 1' })
 assert(not trace.synchronize(trace_buf, session) and disk_frame().line == 2)

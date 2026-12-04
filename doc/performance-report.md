@@ -1,5 +1,7 @@
 # unwind.nvim performance measurements
 
+This report records the core editor and feature baselines. For MCP pagination, encoding, host forwarding, and conversation replay measurements, see the [walkthrough payload benchmark](../bench/walkthrough-results.md).
+
 ## Reproduce a run
 
 From the repository root, run:
