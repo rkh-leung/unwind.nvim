@@ -33,7 +33,10 @@ and `q` or `<Esc>` to close the menu. Select "Save current session..." or
 press `s` in the trace view to name and save a session. Saved sessions
 persist as JSON under stdpath("state")/unwind/, keyed by project root. If
 another Neovim instance changes the project file, Unwind refuses a stale
-save. Preserve unsaved work and reopen Neovim to load the current sessions.
+save. Choose "Reload saved sessions" in |:UnwindMenu| and retry. If the
+active saved trace has staged sidebar edits, keep them in an unsaved copy
+or cancel the reload. Sync and save the copy under a new name to keep it.
+A trace deleted on disk stays open as an unsaved copy.
 Recovered legacy zero coordinates become 1. Duplicate names and IDs receive
 unique suffixes and are written on the next successful save.
 Use |:UnwindCompare| to compare two saved sessions from the project.
@@ -106,12 +109,16 @@ buffer shortcuts are available independently of the global maps.
 :UnwindClipboard                     *:UnwindClipboard*
 :[range]UnwindSelection              *:UnwindSelection*
     Import from a file, the + register, or a visual selection or line range.
+    The import summary counts retained frames before sidebar filtering. It
+    warns if max_input_bytes cut the input or max_frames dropped a recognized
+    frame from the bytes read. A trace can hit both limits.
 
 :UnwindInput                         *:UnwindInput*
     Open the interactive paste window.
 
 :UnwindMenu                          *:UnwindMenu*
-    Toggle the session manager. Choose Edit session note to open a multiline
+    Toggle the session manager. Choose Reload saved sessions after a save
+    conflict. Choose Edit session note to open a multiline
     editor for the current session. Use :w to apply the note or q in normal
     mode to cancel. Write an empty editor to clear the note. Saved sessions
     retain their notes, and both Markdown exports include nonempty notes.
@@ -152,7 +159,9 @@ buffer shortcuts are available independently of the global maps.
 
 :UnwindSearch                        *:UnwindSearch*
 :UnwindFind                          *:UnwindFind*
-    Search frames with the selected picker. :UnwindFind is an alias.
+    Search visible frames with the selected picker. Append ! to include
+    hidden frames. Selecting a hidden frame opens its source and preserves
+    the sidebar filter and selection. :UnwindFind is an alias.
 
 :UnwindAnnotate                      *:UnwindAnnotate*
     Edit the active frame's note. Submit an empty note to remove it.
@@ -213,6 +222,8 @@ buffer shortcuts are available independently of the global maps.
     chat. Selection starts with the visible committed rows. Press Space on
     a row or visual range, a to select all, x to clear, R to restore the
     initial visible selection, or r to recapture the current committed trace.
+    The selector marks changes to committed evidence and sidebar visibility.
+    It keeps the captured selection until you edit it or recapture.
     Use i to inspect the exact attachment and p to inspect the full prompt.
     Press e to edit Request, then return to Normal mode and press y to
     approve the attachment and send. Follow-ups replay earlier messages.
@@ -252,8 +263,10 @@ buffer shortcuts are available independently of the global maps.
     Show the Ruby environment and source discovery information.
 
 :UnwindClear                         *:UnwindClear*
-    Clear the active session and source decorations. Saved sessions remain
-    available in the session manager.
+    Resolve staged edits before clearing the active session and source
+    decorations. This cancels pending import, refresh, export, and
+    comparison selection. Saved sessions remain
+    available in the session manager. An open comparison keeps its own window.
 
 ==============================================================================
 4. KEYMAPS                                                     *unwind-keymaps*
@@ -306,9 +319,11 @@ file. Git plugins are optional for using Unwind and play no role in verification
 
 Listen for session_created, session_activated, session_changed, and
 session_deleted. Listeners run synchronously and receive the session.
-Creation and activation are separate events. Successful filter and frame
-changes can emit session_changed. Call off_event with the event name and
-the listener ID returned by on_event.
+Creation and activation are separate events. After a successful mutation,
+session_changed delivers the committed session with its visible frames, file
+groups, and active selection. Editor redraw and source navigation can follow
+the event. Call off_event with the event name and listener ID returned by
+on_event.
 >lua
     local unwind = require("unwind")
     local id = unwind.on_event("session_activated", function(session)

@@ -57,7 +57,10 @@ local function open_draft(selected, proposal)
     entries[#entries + 1] = entry
   end
   local session = require('unwind.sessions').prepare_create({
-    root = capture.root, frames = frames, origin = 'walkthrough', runtime_sha = capture.runtime_sha,
+    root = capture.root,
+    frames = frames,
+    origin = 'walkthrough',
+    runtime_sha = capture.runtime_sha,
   })
   -- Keep the captured checks even when local source has changed since approval.
   session.primary_repo = capture.primary_repo
@@ -85,7 +88,9 @@ local function with_exchange(id, prompt, action)
     return
   end
   local items = vim.tbl_values(exchanges)
-  table.sort(items, function(a, b) return a.id < b.id end)
+  table.sort(items, function(a, b)
+    return a.id < b.id
+  end)
   if #items == 0 then
     warn('No approved external exchange. Run :UnwindWalkthroughStart to select frames.')
     return
@@ -147,15 +152,23 @@ local function inspect(title, lines, filetype)
     local width = math.max(1, math.min(vim.o.columns - 4, math.floor(vim.o.columns * 0.8)))
     local height = math.max(1, math.min(#lines, vim.o.lines - 6))
     win = api.nvim_open_win(buf, true, {
-      relative = 'editor', row = 2, col = 2, width = width, height = height,
-      style = 'minimal', border = 'rounded', title = ' ' .. title .. ' ',
+      relative = 'editor',
+      row = 2,
+      col = 2,
+      width = width,
+      height = height,
+      style = 'minimal',
+      border = 'rounded',
+      title = ' ' .. title .. ' ',
     })
   else
     vim.cmd('botright split')
     win = api.nvim_get_current_win()
     api.nvim_win_set_buf(win, buf)
   end
-  vim.keymap.set('n', 'q', function() api.nvim_win_close(win, true) end, { buffer = buf })
+  vim.keymap.set('n', 'q', function()
+    api.nvim_win_close(win, true)
+  end, { buffer = buf })
   return buf
 end
 
@@ -237,14 +250,16 @@ local function usage_label(turn)
 end
 
 local function qualified(text, snapshot)
-  return (text:gsub('()%f[%w](frame%-%d+)%f[^%w_%-]', function(position, ref)
-    local prefix = text:sub(math.max(1, position - 33), position - 1)
-    local previous_snapshot = prefix:match('([0-9a-f]+)/$')
-    if (previous_snapshot and #previous_snapshot == 32) or prefix:match('no%-attachment/$') then
-      return ref
-    end
-    return (snapshot or 'no-attachment') .. '/' .. ref
-  end))
+  return (
+    text:gsub('()%f[%w](frame%-%d+)%f[^%w_%-]', function(position, ref)
+      local prefix = text:sub(math.max(1, position - 33), position - 1)
+      local previous_snapshot = prefix:match('([0-9a-f]+)/$')
+      if (previous_snapshot and #previous_snapshot == 32) or prefix:match('no%-attachment/$') then
+        return ref
+      end
+      return (snapshot or 'no-attachment') .. '/' .. ref
+    end)
+  )
 end
 
 local function build_prompt(turns, selected, request, context)
@@ -256,7 +271,9 @@ local function build_prompt(turns, selected, request, context)
   local instruction = 'Answer the request. A snapshot/frame-N reference belongs only to that snapshot.'
     .. ' Earlier conversations may refer to attachments that are unavailable.'
   if #selected.wire.evidence > 0 then
-    instruction = instruction .. '\nCurrent attachment: ' .. selected.wire.snapshot
+    instruction = instruction
+      .. '\nCurrent attachment: '
+      .. selected.wire.snapshot
       .. '. Use read_investigation only when the request needs attached frame metadata.'
       .. ' If more frames are needed, pass next_after as after with the returned snapshot.'
       .. ' Use propose_walkthrough for an ordered subset of up to 64 distinct current frame IDs when requested.'
@@ -270,9 +287,29 @@ local function build_prompt(turns, selected, request, context)
 end
 
 local function codex_args(dir)
-  local argv = { 'codex', '-a', 'never', 'exec', '--json', '--ephemeral', '--ignore-user-config', '--ignore-rules',
-    '--skip-git-repo-check', '--sandbox', 'read-only', '--disable', 'shell_tool', '--disable', 'apps',
-    '--disable', 'skill_search', '--enable', 'skip_host_skill_discovery', '-c', 'web_search="disabled"' }
+  local argv = {
+    'codex',
+    '-a',
+    'never',
+    'exec',
+    '--json',
+    '--ephemeral',
+    '--ignore-user-config',
+    '--ignore-rules',
+    '--skip-git-repo-check',
+    '--sandbox',
+    'read-only',
+    '--disable',
+    'shell_tool',
+    '--disable',
+    'apps',
+    '--disable',
+    'skill_search',
+    '--enable',
+    'skip_host_skill_discovery',
+    '-c',
+    'web_search="disabled"',
+  }
   if dir then
     local python = vim.fn.exepath('python3')
     local server = api.nvim_get_runtime_file('mcp/unwind/server.py', false)[1]
@@ -284,12 +321,18 @@ local function codex_args(dir)
       args = { '-i', python, '-I', '-S', 'server.py', '.' }
     end
     vim.list_extend(argv, {
-      '-c', 'mcp_servers.unwind.command=' .. vim.json.encode(command),
-      '-c', 'mcp_servers.unwind.args=' .. vim.json.encode(args),
-      '-c', 'mcp_servers.unwind.required=true',
-      '-c', 'code_mode.direct_only_tool_namespaces=["mcp__unwind__", "unwind"]',
-      '-c', 'mcp_servers.unwind.tools.read_investigation.approval_mode="approve"',
-      '-c', 'mcp_servers.unwind.tools.propose_walkthrough.approval_mode="approve"',
+      '-c',
+      'mcp_servers.unwind.command=' .. vim.json.encode(command),
+      '-c',
+      'mcp_servers.unwind.args=' .. vim.json.encode(args),
+      '-c',
+      'mcp_servers.unwind.required=true',
+      '-c',
+      'code_mode.direct_only_tool_namespaces=["mcp__unwind__", "unwind"]',
+      '-c',
+      'mcp_servers.unwind.tools.read_investigation.approval_mode="approve"',
+      '-c',
+      'mcp_servers.unwind.tools.propose_walkthrough.approval_mode="approve"',
     })
   end
   argv[#argv + 1] = '-'
@@ -318,21 +361,32 @@ local function create_view(session, plain, external, chat_key)
     return table.concat(api.nvim_buf_get_lines(buf, #prefix, -1, false), '\n')
   end
 
+  local function freshness()
+    return plain and 'current' or attachment.freshness(view.capture, state.current())
+  end
+
   local function render(request, target)
     prefix = {
       title,
       external and 'y approve and publish · q close'
         or 'e edit request · y approve and send · p inspect request · o open draft · Ctrl-C cancel · q hide',
-      'Space toggle row or visual range · a select all · x clear · R restore visible · i inspect attachment · r recapture',
+      'Space toggle row or range · a select all · x clear · R restore visible · i inspect attachment · r recapture',
     }
     local capture = view.capture
     local selected = capture.attachment
     local attached = #selected.wire.evidence
-    view.current = plain or attachment.is_current(capture, state.current())
+    view.freshness = freshness()
+    local freshness_label = ({
+      evidence = ' · earlier capture; r to recapture',
+      visibility = ' · sidebar visibility changed; r to recapture',
+    })[view.freshness] or ''
     prefix[#prefix + 1] = ('Source: %s · %d/%d frames · %s%s'):format(
-      capture.name, attached, #capture.rows,
+      capture.name,
+      attached,
+      #capture.rows,
       view.approved == selected and 'approved' or 'unapproved',
-      view.current and '' or ' · earlier capture; r to recapture')
+      freshness_label
+    )
     if not external then
       vim.list_extend(prefix, {
         'd include a draft step · D clear included steps',
@@ -345,8 +399,14 @@ local function create_view(session, plain, external, chat_key)
     row_offset = #prefix
     for index, row in ipairs(capture.rows) do
       prefix[#prefix + 1] = ('[%s] %s %s:%d:%d%s%s'):format(
-        capture.selected[index] and 'x' or ' ', row.id, row.file, row.line, row.column,
-        row.method and ' ' .. row.method or '', capture.visible[index] and '' or ' [hidden in sidebar]')
+        capture.selected[index] and 'x' or ' ',
+        row.id,
+        row.file,
+        row.line,
+        row.column,
+        row.method and ' ' .. row.method or '',
+        capture.visible[index] and '' or ' [hidden in sidebar]'
+      )
     end
     local replies = {}
     if not external then
@@ -408,9 +468,15 @@ local function create_view(session, plain, external, chat_key)
     local width = math.max(1, math.min(vim.o.columns - 2, math.floor(vim.o.columns * 0.86)))
     local height = math.max(1, math.min(vim.o.lines - 3, math.floor(vim.o.lines * 0.72)))
     win = api.nvim_open_win(buf, true, {
-      relative = 'editor', row = math.max(0, math.floor((vim.o.lines - height - 2) / 2)),
-      col = math.max(0, math.floor((vim.o.columns - width - 2) / 2)), width = width, height = height,
-      style = 'minimal', border = 'rounded', title = ' ' .. title .. ' ', title_pos = 'center',
+      relative = 'editor',
+      row = math.max(0, math.floor((vim.o.lines - height - 2) / 2)),
+      col = math.max(0, math.floor((vim.o.columns - width - 2) / 2)),
+      width = width,
+      height = height,
+      style = 'minimal',
+      border = 'rounded',
+      title = ' ' .. title .. ' ',
+      title_pos = 'center',
     })
     floating_window = win
     vim.wo[win].wrap = true
@@ -425,11 +491,14 @@ local function create_view(session, plain, external, chat_key)
     end
   end
 
-  api.nvim_create_autocmd('WinLeave', { buffer = buf, callback = function()
-    if win and api.nvim_get_current_win() == win then
-      cursor = api.nvim_win_get_cursor(win)
-    end
-  end })
+  api.nvim_create_autocmd('WinLeave', {
+    buffer = buf,
+    callback = function()
+      if win and api.nvim_get_current_win() == win then
+        cursor = api.nvim_win_get_cursor(win)
+      end
+    end,
+  })
   local function dispose()
     if closed then
       return
@@ -480,9 +549,15 @@ local function create_view(session, plain, external, chat_key)
     vim.cmd('normal! ' .. string.char(27))
     select_rows('toggle', math.min(first, last), math.max(first, last))
   end, 'Toggle frame range', 'x')
-  map('a', function() select_rows('all') end, 'Select all frames')
-  map('x', function() select_rows('clear') end, 'Clear selection')
-  map('R', function() select_rows('visible') end, 'Restore initially visible frames')
+  map('a', function()
+    select_rows('all')
+  end, 'Select all frames')
+  map('x', function()
+    select_rows('clear')
+  end, 'Clear selection')
+  map('R', function()
+    select_rows('visible')
+  end, 'Restore initially visible frames')
   map('r', function()
     local active = state.current()
     if not active or active.id ~= view.capture.owner or active.root ~= view.capture.root then
@@ -494,9 +569,11 @@ local function create_view(session, plain, external, chat_key)
   end, 'Recapture committed frames')
 
   local function capture_changed_since_preview(request)
-    if view.current and not plain and not attachment.is_current(view.capture, state.current()) then
+    local current = freshness()
+    if current ~= 'current' and current ~= view.freshness then
       render(request, not external and 'request' or nil)
-      warn('The source trace changed. Review this earlier attachment or press r to recapture before approving.')
+      local reason = current == 'visibility' and 'Sidebar visibility changed.' or 'The source trace changed.'
+      warn(reason .. ' Review this earlier attachment or press r to recapture before approving.')
       return true
     end
   end
@@ -589,7 +666,9 @@ local function create_view(session, plain, external, chat_key)
     end
     vim.ui.select(choices, {
       prompt = 'Include a draft step in the next request',
-      format_item = function(step) return step.reference .. ' · ' .. step.note end,
+      format_item = function(step)
+        return step.reference .. ' · ' .. step.note
+      end,
     }, function(step)
       if not step or closed or job then
         return
@@ -666,8 +745,11 @@ local function create_view(session, plain, external, chat_key)
         run.dir = assert(vim.uv.fs_mkdtemp(vim.fn.tempname() .. '-unwind-XXXXXX'))
         directories[run.dir] = true
       end
-      run.process = vim.system(codex_args(has_frames and run.dir or nil),
-        { cwd = run.dir, text = true, stdin = input }, vim.schedule_wrap(complete))
+      run.process = vim.system(
+        codex_args(has_frames and run.dir or nil),
+        { cwd = run.dir, text = true, stdin = input },
+        vim.schedule_wrap(complete)
+      )
     end)
     if not ok then
       if run.dir then
@@ -682,8 +764,12 @@ local function create_view(session, plain, external, chat_key)
     vim.notify('Codex is running in the background.')
   end, 'Approve attachment and send request')
 
-  render(#view.capture.attachment.wire.evidence > 0
-    and 'Explain this trace and propose a walkthrough of the relevant frames.' or '', 'request')
+  render(
+    #view.capture.attachment.wire.evidence > 0
+        and 'Explain this trace and propose a walkthrough of the relevant frames.'
+      or '',
+    'request'
+  )
   return view
 end
 

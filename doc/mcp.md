@@ -4,7 +4,7 @@ The [README walkthrough](../README.md#codex-walkthrough) covers the editor contr
 
 ## Attachment and exchange lifetime
 
-Unwind assigns `frame-N` IDs in the committed trace order before applying the selection. The visible committed rows seed the selection. Hidden rows can be selected explicitly and repeated coordinates have distinct IDs. Each change to the selection creates a new opaque snapshot ID. Staged sidebar edits enter a capture after sync and recapture. An ID is meaningful together with its snapshot.
+Unwind assigns `frame-N` IDs in the committed trace order before applying the selection. The visible committed rows seed the selection. Hidden rows can be selected explicitly and repeated coordinates have distinct IDs. Each change to the selection creates a new opaque snapshot ID. The selector flags a change to sidebar visibility separately from a change to committed evidence. Recapture to start a selection from the latest visible rows. Staged sidebar edits enter a capture after sync and recapture. An ID is meaningful together with its snapshot.
 
 `i` and `:UnwindExport mcp` inspect the same attachment used by the tools. The JSON contains `version` (currently 1), `snapshot`, and the ordered `evidence` array. A frame has `id`, `file`, `line`, `column`, `origin` (`stacktrace` or `manual`), and an optional `method`. Lines and byte columns are one-based. Paths inside the project use a project-relative display path. External paths use attachment-local labels with the file basename. Frame metadata still exposes those display names and method names. Raw telemetry, source bodies, checkout revisions, and trace notes are excluded from the wire format. Real navigation paths and captured fingerprints stay in the editor.
 

@@ -12,7 +12,9 @@ vim.fn.writefile({ 'def process', '  settle', 'end' }, root .. '/payments.rb')
 vim.fn.writefile({ 'def helper', 'end' }, root .. '/vendor/bundle/helper.rb')
 local first = assert(unwind.ingest('payments.rb:2:4\nvendor/bundle/helper.rb:1\npayments.rb:2:4'))
 state.set_current(first)
-if not first.filter_enabled then unwind.toggle_filter() end
+if not first.filter_enabled then
+  unwind.toggle_filter()
+end
 assert(#first.raw_frames == 3 and #first.frames == 2)
 sidebar.open(first)
 local staged = api.nvim_win_get_buf(sidebar.get_sidebar_win())
@@ -22,11 +24,17 @@ api.nvim_buf_set_lines(staged, 0, -1, false, { 'staged.rb:99 only in the sidebar
 local original_system = vim.system
 local runs = {}
 vim.system = function(argv, opts, cb)
-  if argv[1] ~= 'codex' then return original_system(argv, opts, cb) end
+  if argv[1] ~= 'codex' then
+    return original_system(argv, opts, cb)
+  end
   local run = { args = argv, cwd = opts.cwd, input = opts.stdin, complete = cb }
   runs[#runs + 1] = run
   assert(argv[#argv] == '-' and vim.tbl_contains(argv, '--json'))
-  return { kill = function() run.cancelled = true end }
+  return {
+    kill = function()
+      run.cancelled = true
+    end,
+  }
 end
 local function press(key, mode)
   local map = vim.fn.maparg(key, mode or 'n', false, true)
@@ -46,28 +54,37 @@ local function snapshot()
   return wire
 end
 local function stage(run, attachment, id, note)
-  vim.fn.writefile({ vim.json.encode({ snapshot = attachment.snapshot, steps = { { id = id, note = note } } }) },
-    run.cwd .. '/draft.json')
+  vim.fn.writefile(
+    { vim.json.encode({ snapshot = attachment.snapshot, steps = { { id = id, note = note } } }) },
+    run.cwd .. '/draft.json'
+  )
 end
 local function response(reply, usage)
   return {
     code = 0,
-    stdout = table.concat(vim.tbl_map(vim.json.encode, {
-      { type = 'turn.started' },
-      { type = 'item.completed', item = { type = 'mcp_tool_call' } },
-      { type = 'item.completed', item = { type = 'agent_message', text = reply } },
-      { type = 'turn.completed', usage = usage },
-    }), '\n'),
+    stdout = table.concat(
+      vim.tbl_map(vim.json.encode, {
+        { type = 'turn.started' },
+        { type = 'item.completed', item = { type = 'mcp_tool_call' } },
+        { type = 'item.completed', item = { type = 'agent_message', text = reply } },
+        { type = 'turn.completed', usage = usage },
+      }),
+      '\n'
+    ),
   }
 end
 local function finish(run, result, buf)
   run.complete(result)
-  assert(vim.wait(2000, function() return vim.bo[buf].modifiable end))
+  assert(vim.wait(2000, function()
+    return vim.bo[buf].modifiable
+  end))
   assert(vim.fn.isdirectory(run.cwd) == 0, 'Per-turn staging survives completion')
 end
 local function row(id)
   for i, line in ipairs(api.nvim_buf_get_lines(0, 0, -1, false)) do
-    if line:match('^%[.%] ' .. id:gsub('%-', '%%-') .. ' ') then return i end
+    if line:match('^%[.%] ' .. id:gsub('%-', '%%-') .. ' ') then
+      return i
+    end
   end
   error('Missing row ' .. id)
 end
@@ -104,9 +121,15 @@ assert(state.current() == first and api.nvim_get_current_buf() == chat)
 press('a')
 local revised = snapshot()
 assert(revised.snapshot ~= approved.snapshot and #revised.evidence == 3)
-finish(runs[1], response('The repeated frame-3 is relevant.', {
-  input_tokens = 120, cached_input_tokens = 100, output_tokens = 24,
-}), chat)
+finish(
+  runs[1],
+  response('The repeated frame-3 is relevant.', {
+    input_tokens = 120,
+    cached_input_tokens = 100,
+    output_tokens = 24,
+  }),
+  chat
+)
 assert(state.current() == first)
 assert(buffer_text():find(approved.snapshot .. '/frame-3', 1, true))
 assert(buffer_text():find('Tokens · 120 input (100 cached) · 24 output · MCP calls: 1', 1, true))
@@ -140,7 +163,9 @@ finish(invalid, response('The reply is still readable.'), chat)
 assert(buffer_text():find('The reply is still readable.', 1, true))
 assert(not buffer_text():find('Invalid proposed reference', 1, true))
 
-vim.ui.select = function(items, _, choose) choose(items[1]) end
+vim.ui.select = function(items, _, choose)
+  choose(items[1])
+end
 press('d')
 press('x')
 set_request('Explain this earlier draft step without rereading the attachment.')
@@ -221,13 +246,20 @@ for _, scenario in ipairs({
   vim.cmd(scenario.fresh)
   local replacement = api.nvim_get_current_buf()
   assert(replacement ~= superseded and not api.nvim_buf_is_valid(superseded), scenario.fresh)
-  assert(running.cancelled and vim.fn.isdirectory(running.cwd) == 0, 'Replacement must cancel and clean up the old turn')
+  assert(
+    running.cancelled and vim.fn.isdirectory(running.cwd) == 0,
+    'Replacement must cancel and clean up the old turn'
+  )
   assert(state.current() == first)
   local fresh_text = buffer_text()
   running.complete(response('Late success from the superseded turn.'))
   local drained = false
-  vim.schedule(function() drained = true end)
-  assert(vim.wait(2000, function() return drained end))
+  vim.schedule(function()
+    drained = true
+  end)
+  assert(vim.wait(2000, function()
+    return drained
+  end))
   vim.cmd(scenario.resume)
   assert(api.nvim_get_current_buf() == replacement and buffer_text() == fresh_text)
   press('o')

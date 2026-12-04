@@ -55,7 +55,7 @@ local function loaded_file_paths(opts)
     if vim.api.nvim_buf_is_loaded(buf) then
       local name = vim.api.nvim_buf_get_name(buf)
       if name ~= '' then
-        paths[path_util.comparison_key(canonicalize_lexical(name))] = true
+        paths[path_util.comparison_key(canonicalize_lexical(name))] = buf
       end
     end
   end
@@ -143,7 +143,7 @@ function M.resolve_and_normalize_path(raw_path, opts)
     if not p or p == '' or M.is_non_navigable_path(p) then
       return false
     end
-    return path_util.is_file(p, stat_cache)
+    return path_util.is_file(p, stat_cache, opts.track_path)
   end
 
   local function store_cache(display, resolved, navigable, metadata)
@@ -247,7 +247,11 @@ function M.resolve_and_normalize_path(raw_path, opts)
   end
 
   local loaded_paths = loaded_file_paths(opts)
-  if loaded_paths[path_util.comparison_key(abs_norm)] then
+  local loaded = loaded_paths[path_util.comparison_key(abs_norm)]
+  if loaded then
+    if opts.track_buffer and type(loaded) == 'number' then
+      opts.track_buffer(loaded)
+    end
     local display = normalized
     if is_in_root then
       display = normalized:sub(#root + 1)
@@ -262,7 +266,12 @@ function M.resolve_and_normalize_path(raw_path, opts)
   if has_ruby_hint then
     local ok_ruby, ruby_resolver = pcall(require, 'unwind.resolvers.ruby')
     if ok_ruby and ruby_resolver and ruby_resolver.resolve then
-      local r_res = ruby_resolver.resolve(raw_path, { root = root })
+      local r_res = ruby_resolver.resolve(raw_path, {
+        root = root,
+        environment = opts.ruby_environment,
+        cache = opts.ruby_cache,
+        git_directories = opts.ruby_git_directories,
+      })
       if r_res and r_res.path and file_exists(r_res.path) then
         local display = normalized
         if is_in_root then
@@ -338,6 +347,37 @@ function M.resolve_and_normalize_path(raw_path, opts)
 
   -- If no local match found, return the sanitized path
   return store_cache(normalized, abs_norm, false, nil)
+end
+
+--- Share path mappings, stat checks, and lookup results across an operation.
+function M.resolution_context(root, mappings, stat_cache, work)
+  local ctx = {
+    root = root,
+    compiled_mappings = M.compile_path_mappings(mappings),
+    cache = {},
+    stat_cache = stat_cache or {},
+  }
+  if work then
+    ctx.track_path = work.track_path
+    ctx.track_buffer = work.track_buffer
+    ctx.ruby_environment = work.ruby_environment
+    if ctx.ruby_environment ~= nil then
+      ctx.ruby_cache = {}
+      ctx.ruby_git_directories = {}
+    end
+    loaded_file_paths(ctx)
+  end
+  return ctx
+end
+
+function M.resolve_frame(frame, ctx)
+  local display, resolved, navigable, metadata = M.resolve_and_normalize_path(frame.path or frame.file, ctx)
+  frame.file = display
+  frame.resolved_path = resolved
+  frame.navigable = navigable
+  frame.external = metadata and metadata.external
+  frame.source_kind = metadata and metadata.source_kind
+  frame.resolution = metadata and metadata.resolution
 end
 
 --- Backwards-compatible normalize_path function
@@ -612,25 +652,17 @@ local matchers = {
 --- as non-Python frames.
 ---@param text string
 ---@param opts? { root?: string, path_mappings?: table<string, string>, max_frames?: number }
----@return table[]
-function M.parse(text, opts)
+---@return table[] frames
+---@return integer? exceeded_limit
+local function parse(text, opts, detect_truncation)
   opts = opts or {}
   local frames = {}
   if not text or text == '' then
     return frames
   end
 
-  local compiled_mappings = opts.path_mappings and M.compile_path_mappings(opts.path_mappings) or nil
-  local cache = {}
-  local stat_cache = opts.stat_cache or {}
-  local norm_opts = {
-    root = opts.root,
-    compiled_mappings = compiled_mappings,
-    cache = cache,
-    stat_cache = stat_cache,
-  }
-
-  local max_frames = opts.max_frames or 1000
+  local max_frames = math.floor(opts.max_frames or 1000)
+  local truncated = false
 
   -- State machine for per-block Python traceback parsing
   -- Fixed-capacity ring buffer to avoid O(N) shifting via table.remove(..., 1)
@@ -643,15 +675,13 @@ function M.parse(text, opts)
   local ring_head = 0 -- index of oldest item in 0-indexed ring
 
   local function ring_push(item, capacity)
-    if capacity <= 0 then
-      return
-    end
     if ring_size < capacity then
       local idx = (ring_head + ring_size) % capacity
       ring_buffer[idx] = item
       ring_size = ring_size + 1
     else
-      -- Overwrite oldest item (advance head)
+      -- Overwrite the oldest frame in favor of a more relevant inner frame.
+      truncated = true
       ring_buffer[ring_head] = item
       ring_head = (ring_head + 1) % capacity
     end
@@ -665,14 +695,12 @@ function M.parse(text, opts)
 
   local function flush_python_block()
     if ring_size > 0 then
-      local remaining_capacity = math.max(0, max_frames - #frames)
-      local count_to_take = math.min(ring_size, remaining_capacity)
-      local capacity = math.max(1, max_frames)
+      local capacity = max_frames - #frames
 
       -- Ring contains items in input order: oldest (outermost) to newest (innermost).
       -- We want to iterate from newest (innermost) backwards to oldest (outermost).
       -- Last pushed item is at offset (ring_size - 1):
-      for offset = ring_size - 1, ring_size - count_to_take, -1 do
+      for offset = ring_size - 1, 0, -1 do
         local idx = (ring_head + offset) % capacity
         table.insert(frames, ring_buffer[idx])
       end
@@ -701,7 +729,8 @@ function M.parse(text, opts)
   end
 
   for line in text:gmatch('[^\r\n]+') do
-    if #frames >= max_frames and not in_python_block then
+    -- For import diagnostics, continue until an extra valid frame proves truncation.
+    if #frames >= max_frames and not in_python_block and (not detect_truncation or truncated) then
       break
     end
 
@@ -761,17 +790,19 @@ function M.parse(text, opts)
           and matched_frame.col >= 1
           and matched_frame.col < math.huge
         then
+          if #frames >= max_frames then
+            truncated = true
+            break
+          end
+
           matched_frame.raw_line = line
           matched_frame.path = matched_frame.file
           matched_frame.method = matched_frame.method or ''
 
           if is_python_frame then
-            local remaining_budget = math.max(0, max_frames - #frames)
-            ring_push(matched_frame, remaining_budget)
+            ring_push(matched_frame, max_frames - #frames)
           else
-            if #frames < max_frames then
-              table.insert(frames, matched_frame)
-            end
+            table.insert(frames, matched_frame)
           end
         end
       end
@@ -780,31 +811,27 @@ function M.parse(text, opts)
 
   flush_python_block()
 
-  -- Deferred path resolution: resolve only the frames retained in memory
+  -- Resolve only the frames retained after applying the frame budget.
+  local ctx = M.resolution_context(opts.root, opts.path_mappings, opts.stat_cache)
   for _, frame in ipairs(frames) do
-    local original_path = frame.path or frame.file
-    local display, resolved, navigable, metadata = M.resolve_and_normalize_path(original_path, norm_opts)
-
-    frame.file = display
-    frame.resolved_path = resolved
-    frame.navigable = navigable
-
-    if metadata then
-      frame.external = metadata.external
-      frame.source_kind = metadata.source_kind
-      frame.resolution = metadata.resolution
-    else
-      frame.external = nil
-      frame.source_kind = nil
-      frame.resolution = nil
-    end
-
+    M.resolve_frame(frame, ctx)
     if not frame.origin then
       frame.origin = 'stacktrace'
     end
   end
 
+  return frames, truncated and max_frames or nil
+end
+
+--- Keep the parser's existing single-value return.
+function M.parse(text, opts)
+  local frames = parse(text, opts, false)
   return frames
+end
+
+--- Return the frame limit only if a valid frame was dropped within the supplied text.
+function M.parse_for_import(text, opts)
+  return parse(text, opts, true)
 end
 
 return M

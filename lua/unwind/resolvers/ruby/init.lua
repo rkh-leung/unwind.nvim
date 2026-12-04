@@ -70,7 +70,7 @@ function M.resolve(frame_path, opts)
     M.invalidate(root)
   end
 
-  local cache = cache_for_root(root)
+  local cache = opts.cache or cache_for_root(root)
   local cached = cache[frame_path]
   if cached ~= nil then
     return cached or nil
@@ -90,7 +90,10 @@ function M.resolve(frame_path, opts)
   end
 
   -- 2. Obtain cached or probed Ruby environment for this root
-  local env = environment.get_environment(root, false)
+  local env = opts.environment
+  if env == nil then
+    env = environment.get_environment(root, false)
+  end
   if not env then
     return store(nil)
   end
@@ -119,7 +122,7 @@ function M.resolve(frame_path, opts)
 
   -- 4. Resolve Bundler git gem
   if parsed_git_gem then
-    local res = git_gems.resolve(parsed_git_gem, env)
+    local res = git_gems.resolve(parsed_git_gem, env, opts.git_directories)
     if res then
       return store({
         path = res.path,

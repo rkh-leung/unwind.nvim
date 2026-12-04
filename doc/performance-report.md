@@ -119,6 +119,19 @@ A separate headless scale probe used 500 distinct, small Lua files and five samp
 
 The gain is in time available to the editor. Import took a few milliseconds longer to finish in the ordinary runs while its longest sampled pauses fell by roughly half. The larger pending-capture case includes synchronous persistence and redraw. A single file read, parser call, or newly discovered Git repository can exceed the review checkpoint deadline. These fixtures use local storage, small source files, and a headless UI.
 
+## Maintenance order timing check
+
+On 5 December 2026, `./scripts/benchmark.sh features` was run twice against an archive of `a8c227f` and twice against the working tree on the same macOS arm64 machine with Neovim 0.12.6. The run order was baseline, working tree, working tree, baseline. Ranges show the two run results. The working tree contains changes from both maintenance stages, so this comparison measures their combined effect.
+
+| Workload | Baseline median completion | Working tree median completion | Baseline p95 largest loop gap | Working tree p95 largest loop gap |
+| --- | ---: | ---: | ---: | ---: |
+| Import and open 120 tracked sources | 54.9–55.0 ms | 49.8–54.2 ms | 16.2–16.8 ms | 14.9–16.5 ms |
+| Refresh a saved 120-source trace | 49.5–53.3 ms | 50.4–51.7 ms | 16.4–17.3 ms | 15.8–16.7 ms |
+| Full export with 120 tracked sources | 95.0–96.7 ms | 99.7–101.4 ms | 20.3–21.2 ms | 21.1–21.4 ms |
+| Open and complete a 4,000-frame interleaved comparison | 211.9–354.7 ms | 316.4–415.3 ms | — | — |
+
+Import and refresh stayed in the same editor-loop latency range. Full export took about 4.7 ms longer at the median in both run pairs, while its sampled loop gap stayed near 21 ms. The sliced comparison medians varied by run and overlap. Its synchronous build medians were 402.3–417.8 ms at baseline and 408.3–426.6 ms in the working tree. The current comparison fixture checks that timers run during the build and does not sample loop gaps. Measure dispatch, loop gaps, and completion in a dedicated compare fixture before attributing the timing variation or tuning the scheduler.
+
 ## Verified line shifts
 
 Measured on macOS arm64 with Neovim 0.12.6 and LuaJIT, with nine samples per row in a saved trace of 120 sources across two repositories.

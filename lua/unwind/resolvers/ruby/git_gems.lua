@@ -24,11 +24,12 @@ end
 ---@param parsed_git_gem table { gem_name: string, revision: string, relative_path: string }
 ---@param env table RubyEnv from environment.lua
 ---@return table? { path: string, gem: string, revision: string }
-function M.resolve(parsed_git_gem, env)
+function M.resolve(parsed_git_gem, env, cache)
   if not parsed_git_gem or not env then
     return nil
   end
 
+  cache = cache or directory_cache
   local folder_exact = parsed_git_gem.gem_name .. '-' .. parsed_git_gem.revision
   local gem_paths = env.gem_paths or {}
   if #gem_paths == 0 and env.gem_dir then
@@ -49,7 +50,7 @@ function M.resolve(parsed_git_gem, env)
 
     -- If exact candidate not found, check if a directory prefix matches revision (e.g. short vs long git SHA)
     local cache_key = gp .. ':' .. parsed_git_gem.gem_name .. ':' .. parsed_git_gem.revision
-    local matched_dir = directory_cache[cache_key]
+    local matched_dir = cache[cache_key]
 
     if matched_dir == nil then
       matched_dir = false
@@ -74,7 +75,7 @@ function M.resolve(parsed_git_gem, env)
           end
         end
       end
-      directory_cache[cache_key] = matched_dir
+      cache[cache_key] = matched_dir
     end
 
     if matched_dir and type(matched_dir) == 'table' then

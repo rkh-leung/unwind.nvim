@@ -16,9 +16,13 @@ for _, name in ipairs({ 'small', 'repeated', 'distinct' }) do
   assert(row.objects.result_bytes > row.objects.text_bytes)
 end
 
-
 -- A smaller byte target exercises automatic page breaks with ordinary frame metadata.
-local byte_budget = vim.system({ 'python3', '-B', '-c', [[
+local byte_budget = vim
+  .system({
+    'python3',
+    '-B',
+    '-c',
+    [[
 import runpy
 
 bench = runpy.run_path("bench/walkthrough_payloads.py")
@@ -39,5 +43,7 @@ while True:
         break
     cursor = {"after": page["next_after"], "snapshot": page["snapshot"]}
 assert pages > 1 and rows == attachment["evidence"]
-]] }, { text = true }):wait()
+]],
+  }, { text = true })
+  :wait()
 assert(byte_budget.code == 0, byte_budget.stderr)

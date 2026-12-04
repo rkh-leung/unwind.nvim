@@ -2,6 +2,7 @@
 --- Atomic state persistence and serialization for saved Unwind sessions (Disk schema v1).
 
 local git = require('unwind.git')
+local frame_model = require('unwind.frames')
 local path_util = require('unwind.path')
 local M = {}
 local uv = vim.uv or vim.loop
@@ -22,14 +23,8 @@ function M.same_snapshot(left, right)
   return a and b and a.root == b.root and a.id == b.id
 end
 
-local next_frame_uid = 0
-
---- Allocate a monotonic runtime frame UID
----@return integer
-function M.alloc_frame_uid()
-  next_frame_uid = next_frame_uid + 1
-  return next_frame_uid
-end
+-- Retain the existing helper for callers of the storage module.
+M.alloc_frame_uid = frame_model.alloc_uid
 
 --- Compute canonical storage path for project root
 --- Directory: stdpath("state")/unwind/
@@ -230,7 +225,7 @@ local function validate_frame(f)
   end
 
   return {
-    uid = M.alloc_frame_uid(),
+    uid = frame_model.alloc_uid(),
     path = path,
     file = file,
     line = math.floor(line),
@@ -319,11 +314,7 @@ function M.load(root)
   if data.schema_version ~= 1 then
     M._corrupted_roots[norm_root] = true
     vim.notify(
-      string.format(
-        'Unwind: Missing or unsupported schema_version (%s) in %s',
-        tostring(data.schema_version),
-        filepath
-      ),
+      string.format('Unwind: Unsupported schema_version (%s) in %s', tostring(data.schema_version), filepath),
       vim.log.levels.WARN
     )
     return {}
@@ -528,7 +519,7 @@ function M.save(root, sessions)
       expected = snapshot.id
     end
     if snapshot_id(content) ~= (expected or false) then
-      return false, 'Project sessions changed on disk. Reopen Neovim to load them before retrying.'
+      return false, 'Project sessions changed on disk. Use Reload saved sessions in :UnwindMenu, then retry.'
     end
 
     local f, open_err = io.open(tmp_path, 'w')
@@ -548,8 +539,9 @@ function M.save(root, sessions)
   end
   uv.fs_rmdir(lock)
   if not (ok and saved) then
-    vim.notify('Unwind: Failed to save project sessions: ' .. tostring(ok and err or saved), vim.log.levels.ERROR)
-    return false
+    local message = tostring(ok and err or saved)
+    vim.notify('Unwind: Failed to save project sessions: ' .. message, vim.log.levels.ERROR)
+    return false, message
   end
   local id = snapshot_id(json_text)
   last_write[norm_root] = id

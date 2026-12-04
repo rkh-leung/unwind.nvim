@@ -444,19 +444,16 @@ do
   local path, state_dir = persistence.storage_path(temp_dir)
   vim.fn.mkdir(state_dir, 'p')
   assert_eq(
-    vim.fn.writefile(
-      {
-        vim.json.encode({
-          schema_version = 1,
-          root = temp_dir,
-          sessions = {
-            { name = 'Duplicate Name', frames = { { file = 'a.lua', line = 1 } } },
-            { name = 'Duplicate Name', frames = { { file = 'b.lua', line = 2 } } },
-          },
-        }),
-      },
-      path
-    ),
+    vim.fn.writefile({
+      vim.json.encode({
+        schema_version = 1,
+        root = temp_dir,
+        sessions = {
+          { name = 'Duplicate Name', frames = { { file = 'a.lua', line = 1 } } },
+          { name = 'Duplicate Name', frames = { { file = 'b.lua', line = 2 } } },
+        },
+      }),
+    }, path),
     0
   )
 

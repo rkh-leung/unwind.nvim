@@ -106,6 +106,9 @@ end
 
 function M.disk_lines(file, ctx)
   if ctx.disk[file] == nil then
+    if ctx.track_path then
+      M.source_stat(file, ctx)
+    end
     local ok, lines = pcall(vim.fn.readfile, file)
     ctx.disk[file] = ok and lines or false
   end

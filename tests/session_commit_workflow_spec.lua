@@ -36,9 +36,12 @@ end
 local function reload_from_menu()
   local origin = api.nvim_get_current_buf()
   vim.cmd.UnwindMenu()
-  assert(vim.wait(1000, function()
-    return api.nvim_get_current_buf() ~= origin
-  end), 'Session manager did not open')
+  assert(
+    vim.wait(1000, function()
+      return api.nvim_get_current_buf() ~= origin
+    end),
+    'Session manager did not open'
+  )
   local buf = api.nvim_get_current_buf()
   for row, line in ipairs(api.nvim_buf_get_lines(buf, 0, -1, false)) do
     if vim.trim(line) == 'Reload saved sessions' then

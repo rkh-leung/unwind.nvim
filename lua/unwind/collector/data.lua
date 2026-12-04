@@ -48,32 +48,47 @@ function M.is_outside_workspace(fpath, workspace_root, is_windows)
     norm = path_util.canonicalize(workspace_root .. '/' .. norm)
   end
 
-  local check_root = is_windows and workspace_root:lower() or workspace_root
-  local check_norm = is_windows and norm:lower() or norm
-
-  local is_in_workspace = (check_norm == check_root) or vim.startswith(check_norm, check_root .. '/')
-  return not is_in_workspace
+  local root = path_util.canonicalize(workspace_root)
+  if is_windows then
+    root, norm = root:lower(), norm:lower()
+  end
+  return norm ~= root and not path_util.is_in_root(norm, root)
 end
 
---- Checks if a file path matches any pattern in the ignore list or is external to workspace.
----@param fpath string
----@param ignore_patterns? string[]
----@param root? string Root directory (defaults to vim.fn.getcwd())
----@return boolean is_ignored
-function M.is_vendor_or_ignored(fpath, ignore_patterns, root)
-  if not fpath then
-    return false
-  end
-
+local function path_classifier(root, ignore_patterns)
+  local workspace_root = path_util.canonicalize(vim.fs.normalize(root or vim.fn.getcwd()))
+  local windows_root = path_util.is_windows_path(workspace_root)
   local patterns = ignore_patterns or M.default_ignore_patterns
-  if M.is_ignored_path(fpath, patterns) then
-    return true
+  local cache = {}
+  return function(path)
+    if not path then
+      return false
+    end
+    if cache[path] == nil then
+      cache[path] = M.is_ignored_path(path, patterns)
+        or M.is_outside_workspace(path, workspace_root, windows_root or path_util.is_windows_path(path))
+    end
+    return cache[path]
   end
+end
 
-  local workspace_root = vim.fs.normalize(root or vim.fn.getcwd())
-  local is_windows = path_util.is_windows_path(fpath) or path_util.is_windows_path(workspace_root)
+--- Check a path for ignore patterns and workspace containment.
+function M.is_vendor_or_ignored(path, ignore_patterns, root)
+  return path_classifier(root, ignore_patterns)(path)
+end
 
-  return M.is_outside_workspace(fpath, workspace_root, is_windows)
+--- Classify frames consistently across filtering, grouping, and session counts.
+function M.frame_classifier(root, ignore_patterns)
+  local is_vendor = path_classifier(root, ignore_patterns)
+  return function(frame)
+    if frame.external == true or is_vendor(frame.resolved_path or frame.file) then
+      return true
+    end
+    if frame.external == false or frame.resolved_path then
+      return false
+    end
+    return is_vendor(frame.path)
+  end
 end
 
 --- Collects and deduplicates parsed frames by unique file path (using resolved_path or file).
@@ -88,56 +103,14 @@ end
 function M.collect(frames, opts)
   opts = opts or {}
   local filter_vendor = opts.filter_vendor or false
-  local ignore_patterns = opts.ignore_patterns or M.default_ignore_patterns
-  local root = opts.root
-
+  local classify = M.frame_classifier(opts.root, opts.ignore_patterns)
+  local active_frames = filter_vendor and {} or frames
   for raw_idx, frame in ipairs(frames) do
     frame.raw_index = raw_idx
-  end
-
-  local workspace_root = vim.fs.normalize(root or vim.fn.getcwd())
-  local is_windows = path_util.is_windows_path(workspace_root)
-
-  local vendor_cache = {}
-  local function is_vendor(fpath)
-    if not fpath then
-      return false
-    end
-    local cached = vendor_cache[fpath]
-    if cached ~= nil then
-      return cached
-    end
-
-    if M.is_ignored_path(fpath, ignore_patterns) then
-      vendor_cache[fpath] = true
-      return true
-    end
-
-    local win_check = is_windows or path_util.is_windows_path(fpath)
-    local val = M.is_outside_workspace(fpath, workspace_root, win_check)
-    vendor_cache[fpath] = val
-    return val
-  end
-
-  local active_frames = frames
-  if filter_vendor then
-    active_frames = {}
-    for _, frame in ipairs(frames) do
-      local target_loc = frame.resolved_path or frame.file
-      local is_loc_vendor = is_vendor(target_loc)
-      local should_ignore = false
-
-      if frame.external == true then
-        should_ignore = true
-      elseif is_loc_vendor then
-        should_ignore = true
-      elseif frame.external == false or (not is_loc_vendor and frame.resolved_path) then
-        should_ignore = false
-      elseif is_vendor(frame.file) or is_vendor(frame.path) then
-        should_ignore = true
-      end
-
-      if not should_ignore then
+    if filter_vendor then
+      if classify(frame) then
+        frame.file_index = nil
+      else
         table.insert(active_frames, frame)
       end
     end
@@ -153,17 +126,6 @@ function M.collect(frames, opts)
     local existing_idx = file_map[canonical_key]
 
     if not existing_idx then
-      local target_loc = frame.resolved_path or frame.file
-      local is_loc_vendor = is_vendor(target_loc)
-      local is_frame_vendor = false
-      if frame.external == true or is_loc_vendor then
-        is_frame_vendor = true
-      elseif frame.external == false or (not is_loc_vendor and frame.resolved_path) then
-        is_frame_vendor = false
-      elseif is_vendor(frame.file) or is_vendor(frame.path) then
-        is_frame_vendor = true
-      end
-
       local entry = {
         file = frame.file,
         resolved_path = frame.resolved_path or frame.file,
@@ -174,7 +136,7 @@ function M.collect(frames, opts)
         primary_frame_index = frame_idx,
         total_frames = 1,
         frames = { frame },
-        is_vendor = is_frame_vendor,
+        is_vendor = not filter_vendor and classify(frame),
         external = frame.external,
         source_kind = frame.source_kind,
         resolution = frame.resolution,

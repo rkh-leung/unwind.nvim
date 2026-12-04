@@ -34,5 +34,5 @@ The [contributor guide](doc/breakdown.md) walks through running a clean checkout
 ## Pull Request Guidelines
 
 - Ensure tests pass with `./scripts/test.sh`.
-- Follow standard Neovim / Lua style conventions.
+- Run `stylua --check lua plugin tests bench` and `luacheck lua/ tests/ plugin/ bench/ --std max+busted --globals vim --no-color` from the repository root.
 - Document any new configuration options or user-facing commands.

@@ -3,6 +3,7 @@
 
 local path_util = require('unwind.path')
 local source_extract = require('unwind.source_extract')
+local source = require('unwind.source')
 local ui = require('unwind.ui')
 local sidebar = require('unwind.sidebar')
 local git = require('unwind.git')
@@ -199,10 +200,7 @@ function M.build(session, opts, checkouts, work)
 
   local session_name = session.name or 'Untitled'
   local sidebar_filter = filter_enabled and 'project source only' or 'all sources'
-  local git_ctx = git.context(checkouts)
-  if work then
-    git_ctx.track_buffer = work.track_buffer
-  end
+  local git_ctx = git.context(checkouts, work)
 
   local warnings = {}
   local manifest = {
@@ -266,7 +264,6 @@ function M.build(session, opts, checkouts, work)
   local reported_parser_warnings = {}
   local file_ids, file_paths, compact_rows = {}, {}, {}
   local frame_revision_details = {}
-  local canonical_paths = {}
   local compact_root = compact and path_util.real_path(root)
 
   local function record_unavailable(idx, frame, reason)
@@ -277,7 +274,9 @@ function M.build(session, opts, checkouts, work)
 
   local extraction_ctx = source_extract.create_context()
   if work then
-    work.extraction = extraction_ctx
+    work.on_cleanup(function()
+      extraction_ctx:dispose()
+    end)
     extraction_ctx.track_buffer = work.track_buffer
   end
   local function extract_frames()
@@ -285,22 +284,11 @@ function M.build(session, opts, checkouts, work)
       if work then
         work.checkpoint()
       end
-      local location_status = (frame.checkout or frame.source_anchor) and revisions.check(session, frame, git_ctx)
+      local target = source.review(session, frame, git_ctx)
+      local location_status = target.status
       local details = revisions.location_details(session, frame, location_status)
       frame_revision_details[idx] = details
-      local verified_path = location_status and location_status.source_path
-      local abs_target = verified_path or frame.resolved_path or frame.path or frame.file
-      if abs_target and not path_util.is_absolute(abs_target) then
-        abs_target = root .. '/' .. abs_target
-      end
-      if abs_target and not verified_path then
-        local canonical = canonical_paths[abs_target] or git.cached_path(abs_target, git_ctx)
-        canonical_paths[abs_target] = canonical
-        abs_target = canonical
-      end
-      if work then
-        work.track_buffer(git_ctx.buffers[abs_target])
-      end
+      local abs_target = target.path
       local row
       if compact then
         local key = abs_target and path_util.comparison_key(abs_target) or (frame.file or frame.path or '')
@@ -314,17 +302,12 @@ function M.build(session, opts, checkouts, work)
         compact_rows[idx] = row
       end
 
-      local is_available = abs_target
-        and (
-          (path_util.is_file(abs_target, git_ctx.stat) and (verified_path or frame.navigable ~= false))
-          or git_ctx.buffers[abs_target]
-        )
       local source_issue
       if location_status and location_status.line then
         source_issue = 'Sync the verified line update before exporting current source for this frame.'
-      elseif revisions.needs_review(location_status) then
+      elseif target.reason == 'stale' then
         source_issue = 'Review the recorded location before using current source.'
-      elseif not is_available then
+      elseif target.reason == 'missing' then
         source_issue = 'Source file unavailable.'
       end
 
@@ -336,12 +319,12 @@ function M.build(session, opts, checkouts, work)
         manifest.unavailable_sources = manifest.unavailable_sources + 1
         record_unavailable(idx, frame, source_issue)
       else
-        local extracted, failure = source_extract.extract(abs_target, frame.line, {
-          column = frame.col or frame.column,
+        local extracted, failure = source_extract.extract(abs_target, target.recorded_line, {
+          column = target.col,
           method_hint = frame.method,
           fallback_context_lines = opts.fallback_context_lines,
           signature_only = compact,
-          disk_only = (verified_path or session.checkout_revisions) and git.outdated(abs_target, git_ctx),
+          disk_only = source.buffer_outdated(abs_target, git_ctx),
         }, extraction_ctx)
 
         if row then
@@ -428,10 +411,8 @@ function M.build(session, opts, checkouts, work)
   end
 
   if work then
-    -- The coroutine driver releases the context on error or cancellation.
+    -- The request releases the context on success, error, or cancellation.
     extract_frames()
-    extraction_ctx:dispose()
-    work.extraction = nil
   else
     local ok_extract, extract_err = pcall(extract_frames)
     extraction_ctx:dispose()
@@ -626,24 +607,8 @@ function M.build(session, opts, checkouts, work)
   }
 end
 
---- Export the active session to a new Markdown scratch buffer
----@param session? table Active session (defaults to state.current())
----@param opts? table Export configuration options
----@return integer bufnr Created buffer handle or -1 on error
-function M.export_to_buffer(session, opts, checkouts, work)
-  local state = require('unwind.state')
-  session = session or state.current()
-
-  if not session or not session.raw_frames or #session.raw_frames == 0 then
-    vim.notify('Unwind: No active session to export.', vim.log.levels.WARN)
-    return -1
-  end
-
-  local result = M.build(session, opts, checkouts, work)
-  if work then
-    work.checkpoint()
-  end
-
+--- Publish a completed Markdown report to a scratch buffer.
+function M.open_report(session, result)
   ui.ensure_source_window()
   sidebar.ensure_source_window()
 
@@ -690,71 +655,14 @@ function M.export_to_buffer(session, opts, checkouts, work)
   return bufnr
 end
 
---- Build a full report in slices while the originating view is still current.
-function M.export_in_background(session, opts, checkouts, is_current, complete)
-  local uv = vim.uv or vim.loop
-  local observed = {}
-  local deadline
-  local work = {
-    checkpoint = function()
-      if uv.hrtime() >= deadline then
-        coroutine.yield()
-      end
-    end,
-    track_buffer = function(buf)
-      if buf and observed[buf] == nil then
-        observed[buf] = vim.api.nvim_buf_get_changedtick(buf)
-      end
-    end,
-  }
-  local worker = coroutine.create(function()
-    local snapshot = vim.tbl_extend('force', {}, session, vim.deepcopy({
-      raw_frames = session.raw_frames,
-      frames = session.frames,
-    }))
-    work.checkpoint()
-    M.export_to_buffer(snapshot, opts, checkouts, work)
-  end)
-
-  local stopped = false
-  local function stop()
-    stopped = true
-    if work.extraction then
-      work.extraction:dispose()
-      work.extraction = nil
-    end
+--- Export the active session to a new Markdown scratch buffer.
+function M.export_to_buffer(session, opts, checkouts)
+  session = session or require('unwind.state').current()
+  if not session or not session.raw_frames or #session.raw_frames == 0 then
+    vim.notify('Unwind: No active session to export.', vim.log.levels.WARN)
+    return -1
   end
-  local function advance()
-    if stopped then
-      return
-    end
-    local changed
-    for buf, tick in pairs(observed) do
-      if not vim.api.nvim_buf_is_loaded(buf) or vim.api.nvim_buf_get_changedtick(buf) ~= tick then
-        changed = true
-        break
-      end
-    end
-    if changed or not is_current() then
-      stop()
-      complete()
-      vim.notify('Unwind: Export skipped because the view or source changed.', vim.log.levels.INFO)
-      return
-    end
-    deadline = uv.hrtime() + 8 * 1000 * 1000
-    local ok, err = coroutine.resume(worker)
-    if ok and coroutine.status(worker) ~= 'dead' then
-      vim.defer_fn(advance, 1)
-      return
-    end
-    stop()
-    complete()
-    if not ok then
-      vim.notify('Unwind: Could not build the export: ' .. tostring(err), vim.log.levels.ERROR)
-    end
-  end
-  vim.schedule(advance)
-  return stop
+  return M.open_report(session, M.build(session, opts, checkouts))
 end
 
 return M

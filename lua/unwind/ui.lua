@@ -293,6 +293,7 @@ function M.prompt_input(title, default_val, on_submit)
 end
 
 ---@class UnwindSessionManagerCallbacks
+---@field on_reload? fun()
 ---@field on_new? fun()
 ---@field on_import_clipboard? fun()
 ---@field on_compare? fun()
@@ -306,6 +307,7 @@ end
 --- Displays:
 ---   + New debugging session
 ---   + Import stacktrace from clipboard
+---   Reload saved sessions
 ---   Compare saved traces... (if at least two are saved)
 ---   Current: <name or 'Untitled'>   <X> frames
 ---   Save current session... (if unsaved)
@@ -385,6 +387,8 @@ function M.open_session_manager(items, callbacks)
       text = '+ Import stacktrace from clipboard'
     elseif it.type == 'edit_note' then
       text = 'Edit session note'
+    elseif it.type == 'reload_sessions' then
+      text = 'Reload saved sessions'
     elseif it.type == 'compare' then
       text = 'Compare saved traces...'
     elseif it.type == 'save_action' then
@@ -438,6 +442,8 @@ function M.open_session_manager(items, callbacks)
       table.insert(lines, '  ' .. label .. string.rep(' ', pad) .. suffix)
     elseif it.type == 'edit_note' then
       table.insert(lines, '  Edit session note')
+    elseif it.type == 'reload_sessions' then
+      table.insert(lines, '  Reload saved sessions')
     elseif it.type == 'compare' then
       table.insert(lines, '  Compare saved traces...')
     elseif it.type == 'save_action' then
@@ -483,6 +489,7 @@ function M.open_session_manager(items, callbacks)
       or it.type == 'import_clipboard'
       or it.type == 'save_action'
       or it.type == 'edit_note'
+      or it.type == 'reload_sessions'
       or it.type == 'compare'
     then
       vim.api.nvim_buf_add_highlight(buf, ns_ui, 'Title', line_idx, 0, -1)
@@ -565,6 +572,11 @@ function M.open_session_manager(items, callbacks)
       M.close()
       if callbacks.on_edit_note then
         callbacks.on_edit_note()
+      end
+    elseif it.type == 'reload_sessions' then
+      M.close()
+      if callbacks.on_reload then
+        callbacks.on_reload()
       end
     elseif it.type == 'compare' then
       M.close()
