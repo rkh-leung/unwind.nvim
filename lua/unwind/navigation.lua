@@ -60,17 +60,18 @@ local function open_frame(session, frame, index)
   get_sidebar().ensure_source_window()
 
   local current = vim.api.nvim_get_current_buf()
+  local ok, err = true, nil
   if target.buffer then
     if target.buffer ~= current then
-      vim.api.nvim_set_current_buf(target.buffer)
+      ok, err = pcall(vim.api.nvim_set_current_buf, target.buffer)
     end
   elseif target.path ~= vim.fs.normalize(vim.api.nvim_buf_get_name(current)) then
-    local ok, err = pcall(vim.cmd.edit, vim.fn.fnameescape(target.path))
-    if not ok then
-      vim.notify('Unwind: Could not open file ' .. tostring(frame.file) .. ': ' .. tostring(err), vim.log.levels.ERROR)
-      finish_jump(session, index, frame)
-      return false
-    end
+    ok, err = pcall(vim.cmd.edit, vim.fn.fnameescape(target.path))
+  end
+  if not ok then
+    vim.notify('Unwind: Could not open file ' .. tostring(frame.file) .. ': ' .. tostring(err), vim.log.levels.ERROR)
+    finish_jump(session, index, frame)
+    return false
   end
 
   local bufnr = vim.api.nvim_get_current_buf()
@@ -83,7 +84,12 @@ local function open_frame(session, frame, index)
     vim.notify('Unwind: Reload the source buffer before jumping to the recorded line.', vim.log.levels.WARN)
     return false
   end
-  local target_line = math.max(1, math.min(target.line, vim.api.nvim_buf_line_count(bufnr)))
+  local target_line = target.line
+  if target_line < 1 or target_line > vim.api.nvim_buf_line_count(bufnr) then
+    finish_jump(session, index, frame)
+    vim.notify('Unwind: Recorded line is outside the source file. ' .. review, vim.log.levels.WARN)
+    return false
+  end
   local target_col = math.max(0, target.col - 1)
   local line_str = vim.api.nvim_buf_get_lines(bufnr, target_line - 1, target_line, false)[1] or ''
   if not source.matches_verified_line(target, frame, line_str) then
@@ -229,7 +235,8 @@ function M.quickfix(session)
   for _, frame in ipairs(session.frames) do
     local target = source.review(session, frame, ctx)
     local outdated = not target.reason and source.buffer_outdated(target.path, ctx, reload_attempted)
-    local invalid = target.reason or outdated
+    local out_of_range = not (target.reason or outdated) and not source.has_line(target, ctx)
+    local invalid = target.reason or outdated or out_of_range
 
     local method_text = (frame.method and frame.method ~= '') and ('at ' .. frame.method) or nil
     local raw_text = (frame.raw_line and frame.raw_line ~= '') and frame.raw_line or nil
@@ -240,14 +247,16 @@ function M.quickfix(session)
       item_text = '[STALE] ' .. item_text
     elseif target.reason == 'missing' then
       item_text = '[N/A] ' .. item_text
+    elseif out_of_range then
+      item_text = '[N/A] Recorded line is outside the source file: ' .. item_text
     end
 
     -- With no valid entries, native quickfix can still select an invalid row.
     local qf_item = {
       filename = not invalid and target.path or nil,
       module = invalid and (target.path or frame.file) or nil,
-      lnum = not outdated and target.line or nil,
-      col = not outdated and target.col or nil,
+      lnum = not (outdated or out_of_range) and target.line or nil,
+      col = not (outdated or out_of_range) and target.col or nil,
       text = item_text,
       valid = invalid and 0 or 1,
     }

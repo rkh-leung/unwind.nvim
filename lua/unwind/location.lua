@@ -1,6 +1,7 @@
 ---@module "unwind.location"
 --- Tree-sitter function and declaration resolver with graceful fallback to cursor location.
 
+local path = require('unwind.path')
 local M = {}
 
 --- Language adapters for AST function nodes and name extraction
@@ -216,10 +217,8 @@ function M.from_cursor(opts)
   local mode = opts.mode or 'smart'
 
   local bufname = vim.api.nvim_buf_get_name(bufnr)
-  local rel_path = bufname
-  if vim.startswith(bufname, root .. '/') then
-    rel_path = bufname:sub(#root + 2)
-  end
+  local _, relative = path.is_in_root(bufname, root)
+  local rel_path = relative or bufname
 
   -- Default fallback frame
   local frame = {
@@ -272,13 +271,18 @@ function M.from_cursor(opts)
   local lang = parser:lang()
 
   -- Helper to set frame from a given node
-  local function set_frame_from_node(target_node, label)
-    local start_row, start_col = target_node:range()
+  local function set_frame_from_node(target_node, include_call_header)
+    local start_row, start_col, end_row, end_col = target_node:range()
     frame.line = start_row + 1
     frame.col = start_col + 1
     frame.column = start_col + 1
     frame.method = M.get_function_name(lang, target_node, bufnr)
-    frame.raw_line = string.format('%s:%d:%d%s', rel_path, frame.line, frame.col, label and (' at ' .. label) or '')
+    frame.raw_line = string.format('%s:%d:%d', rel_path, frame.line, frame.col)
+    if include_call_header then
+      local line = vim.api.nvim_buf_get_lines(bufnr, start_row, start_row + 1, false)[1] or ''
+      local header = line:sub(start_col + 1, start_row == end_row and end_col or #line)
+      frame.raw_line = frame.raw_line .. ' at ' .. header
+    end
   end
 
   -- Ruby specific scope detection
@@ -298,16 +302,14 @@ function M.from_cursor(opts)
       return false
     end
     if (mode == 'smart' or mode == 'scope') and is_call_with_block(node) then
-      local call_text = vim.treesitter.get_node_text(node, bufnr)
-      set_frame_from_node(node, call_text)
+      set_frame_from_node(node, true)
       return frame
     end
     -- If cursor is inside a block, climb to the call node
     local parent = node:parent()
     while parent do
       if is_call_with_block(parent) then
-        local call_text = vim.treesitter.get_node_text(parent, bufnr)
-        set_frame_from_node(parent, call_text)
+        set_frame_from_node(parent, true)
         return frame
       end
       parent = parent:parent()

@@ -96,11 +96,11 @@ function M.ensure_source_window()
 end
 
 --- Close a trace view without closing its tab.
-function M.close_view(win)
+function M.close_view(win, force)
   local tab = vim.api.nvim_win_get_tabpage(win)
   for _, other in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
     if other ~= win and not ui.is_floating(other) then
-      vim.api.nvim_win_close(win, false)
+      vim.api.nvim_win_close(win, force == true)
       return
     end
   end
@@ -109,7 +109,7 @@ function M.close_view(win)
   local alternate = vim.api.nvim_win_call(win, function()
     return vim.fn.bufnr('#')
   end)
-  if alternate <= 0 or alternate == buffer_mod.get() or not vim.api.nvim_buf_is_valid(alternate) then
+  if alternate <= 0 or alternate == vim.api.nvim_win_get_buf(win) or not vim.api.nvim_buf_is_valid(alternate) then
     alternate = vim.api.nvim_create_buf(true, false)
   end
   vim.api.nvim_win_set_buf(win, alternate)

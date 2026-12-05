@@ -121,7 +121,7 @@ function M.read_source(abs_path, disk_only, ctx)
     return nil
   end
 
-  local lines = vim.split(content, '\n', { plain = true })
+  local lines = vim.split(content:gsub('\r\n', '\n'), '\n', { plain = true })
   if content == '' or content:sub(-1) == '\n' then
     -- A final line terminator does not create another source line.
     table.remove(lines)

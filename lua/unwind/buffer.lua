@@ -631,6 +631,7 @@ function M.synchronize(buf, session, opts)
   -- Resolve each staged row against the committed occurrence it represents.
   local raw_frames = session.raw_frames or {}
   local positions = frame_model.positions(raw_frames)
+  local original_positions = frame_model.positions(original_frames)
 
   local seen_uids = {}
   local reconciled_visible_frames = {}
@@ -648,7 +649,8 @@ function M.synchronize(buf, session, opts)
       if uid_str then
         local uid = tonumber(uid_str)
         local raw_frame = raw_frames[positions[uid]]
-        if raw_frame then
+        -- Undo can restore a hidden row. That occurrence is already preserved by merge_visible.
+        if raw_frame and original_positions[uid] then
           if not seen_uids[uid] then
             seen_uids[uid] = true
             table.insert(reconciled_visible_frames, raw_frame)
@@ -667,7 +669,7 @@ function M.synchronize(buf, session, opts)
               string.format('Duplicate: %s:%d', cloned.file or cloned.path, cloned.line or 1)
             )
           end
-        else
+        elseif not raw_frame then
           local parsed = parse_manual_buffer_line(line, session, config)
           if parsed then
             for _, pf in ipairs(parsed) do
@@ -709,19 +711,19 @@ function M.synchronize(buf, session, opts)
   end
 
   -- Compare the relative order of retained rows so deletions and additions do not count as moves.
-  local original_positions = {}
+  local retained_positions = {}
   local retained_index = 0
   for _, frame in ipairs(original_frames) do
     if seen_uids[frame.uid] then
       retained_index = retained_index + 1
-      original_positions[frame.uid] = retained_index
+      retained_positions[frame.uid] = retained_index
     end
   end
 
   local reordered_count = 0
   retained_index = 0
   for _, frame in ipairs(reconciled_visible_frames) do
-    local original_position = original_positions[frame.uid]
+    local original_position = retained_positions[frame.uid]
     if original_position then
       retained_index = retained_index + 1
       if original_position ~= retained_index then

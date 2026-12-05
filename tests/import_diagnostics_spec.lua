@@ -124,6 +124,41 @@ workflow('a byte-limited input with no frames keeps the previous session', funct
   assert(messages[1].text:find('No stack frames recognized in input', 1, true))
 end)
 
+workflow('byte truncation never turns a partial line into a different frame', function()
+  local limit = #line + #'source.lua:1'
+  unwind.setup({ max_input_bytes = limit })
+  local file = assert(io.open('split-frame.txt', 'wb'))
+  assert(file:write(line .. 'source.lua:123\n'))
+  assert(file:close())
+  vim.cmd.UnwindFile('split-frame.txt')
+  local session = assert(state.current())
+  assert(#session.raw_frames == 1 and session.raw_frames[1].line == 2)
+  summary(1, limit)
+
+  messages = {}
+  local boundary = assert(unwind.ingest(line .. 'source.lua:1\r\n' .. line))
+  assert(#boundary.raw_frames == 2 and boundary.raw_frames[2].line == 1)
+  summary(2, limit)
+end)
+
+workflow('a synchronous creation listener can stage edits before import publishes', function()
+  local original = assert(unwind.ingest(line))
+  vim.cmd.UnwindSidebar()
+  local trace = require('unwind.buffer')
+  local buf = trace.get()
+  local listener = unwind.on_event('session_created', function()
+    vim.api.nvim_buf_set_lines(buf, -1, -1, false, { 'source.lua:3' })
+  end)
+  messages = {}
+  local imported = unwind.ingest('source.lua:1', true)
+  unwind.off_event('session_created', listener)
+  local preserved = trace.has_staged_edits(original) and vim.api.nvim_buf_get_lines(buf, 1, 2, false)[1]
+  vim.bo[buf].modified = false
+  assert(imported == nil and state.current() == original)
+  assert(preserved == 'source.lua:3' and #original.raw_frames == 1)
+  assert(#messages == 0)
+end)
+
 workflow('a deferred import keeps its immediate return and reports once after activation', function()
   unwind.setup({ max_frames = 32 })
   local count, session = arity(unwind.ingest(line:rep(33), true))

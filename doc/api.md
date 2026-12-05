@@ -6,7 +6,7 @@ Load the facade with `local unwind = require("unwind")`. The following inventory
 
 | Call | Behavior |
 | --- | --- |
-| `setup(opts?)` | Validate options, merge them into the current configuration, and install global Normal-mode mappings. An `ignore_patterns` list replaces the previous list. Use `keymaps = false` to remove Unwind's global mappings. |
+| `setup(opts?)` | Validate options, merge them into the current configuration, and install global Normal-mode mappings. An `ignore_patterns` list replaces the previous list. Use `keymaps = false` to remove Unwind's global mappings or `keymaps = true` to restore their defaults. |
 | `ingest(text, interactive?)` | Parse text and activate a session rooted at the current working directory. Reuse existing trace views. |
 | `ingest_clipboard(interactive?)` | Read the `+` register and activate the imported trace with a sidebar. |
 | `ingest_file(path, interactive?)` | Import a trace file and activate it with a sidebar. Source resolution uses the working directory. |
@@ -23,7 +23,7 @@ Load the facade with `local unwind = require("unwind")`. The following inventory
 
 The `ingest*` functions return the session on immediate success. With `interactive = true`, source review can be deferred and the immediate result can be `nil`. Use `session_activated` to observe activation. Invalid input or staged edits can also prevent an import. The `unwind()` dispatcher does not return the imported session.
 
-Import diagnostics use Neovim notifications. The summary counts retained frames before filtering and reports any byte or frame limit that truncated the input. The frame-limit check considers recognized frames within the bytes read.
+Import diagnostics use Neovim notifications. The summary counts retained frames before filtering and reports any byte or frame limit that truncated the input. The frame-limit check considers recognized frames on complete input lines within the byte limit.
 
 ## Views, navigation, and frame changes
 
@@ -31,7 +31,7 @@ Import diagnostics use Neovim notifications. The summary counts retained frames 
 | --- | --- |
 | `open_sidebar()`, `toggle_sidebar()` | Show or toggle the current tab's sidebar for the active trace. |
 | `open_buffer()` | Show the shared trace buffer in the current window. Creates an empty session if needed. |
-| `jump_to_frame(index)` | Select a one-based visible frame. Returns two booleans for selection and whether source opened. Unavailable or stale source can leave the frame selected. |
+| `jump_to_frame(index)` | Select a one-based visible frame. Returns two booleans for selection and whether the jump reached the source location. An unavailable, stale, or out-of-range location can leave the frame selected. |
 | `jump_to_file(index)` | Jump by one-based index in the current list of distinct files. Returns a boolean. |
 | `next()`, `prev()`, `next_file()`, `prev_file()` | Cycle through visible frames or distinct files. |
 | `add_current_location(opts?)` | Capture the current source location. `opts.position` accepts `after_active`, `before_active`, or `end`. An explicit `opts.index` must be an integer from 1 through the committed frame count plus one, including hidden frames. Invalid indices leave the trace unchanged. |
@@ -52,7 +52,7 @@ Frame edits operate on committed rows. Resolve staged trace edits before an acti
 | --- | --- |
 | `get_frames(opts?)` | Return normalized items for the active session or `opts.session`. Set `opts.all` to include hidden frames. Returns an empty list without a session. |
 | `search(opts?)` | Search committed frames in the active session. Accepts `all`, `picker`, and `picker_opts`. Per-call picker options override the setup options. |
-| `quickfix()` | Populate and open Neovim's quickfix list for the current frame view. Honors `autoread` for outdated clean buffers. Stale or unavailable rows retain their display text without a jump target. |
+| `quickfix()` | Populate and open Neovim's quickfix list for the current frame view. Honors `autoread` for outdated clean buffers. Stale, unavailable, or out-of-range rows retain their display text without a jump target. |
 | `export(session?, opts?, interactive?)` | Open a Markdown buffer. Defaults to the active session. `opts.mode` is `full` or `compact`. `opts.scope` is `all` or `visible`. Full defaults to all committed frames and compact defaults to visible committed frames. `opts.fallback_context_lines` overrides the setup value. Returns the buffer number on immediate success, `-1` if no report buffer can be opened, or `nil` when deferred. Use `:UnwindExport mcp` for attachment inspection. |
 
 Each search item has `index`, `raw_index`, `uid`, `file`, `resolved_path`, `line`, `col`, `method`, `origin`, `note`, `available`, `display`, `frame`, and `session`. Some fields can be absent. `index` is the position in the returned list and `raw_index` identifies the committed position at collection time. The runtime `uid` follows an occurrence through reordering and sidebar sync. Explicit source replacement assigns a fresh UID. Read `frame` and `session` as data and use the editor APIs for mutations.

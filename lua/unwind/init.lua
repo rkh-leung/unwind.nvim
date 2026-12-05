@@ -44,6 +44,15 @@ M.off_event = hooks.off_event
 M.state = state.compat
 
 --- Default configuration
+local default_keymaps = {
+  menu = '<leader>w',
+  clipboard = '<leader>c',
+  next = ']u',
+  prev = '[u',
+  next_file = ']f',
+  prev_file = '[f',
+}
+
 M.config = {
   filter_out_of_project = false,
   path_mappings = {},
@@ -53,14 +62,7 @@ M.config = {
   export = {
     fallback_context_lines = 10,
   },
-  keymaps = {
-    menu = '<leader>w',
-    clipboard = '<leader>c',
-    next = ']u',
-    prev = '[u',
-    next_file = ']f',
-    prev_file = '[f',
-  },
+  keymaps = vim.deepcopy(default_keymaps),
   add_position = 'after_active',
   confirm_sync = true,
   picker = 'auto',
@@ -74,7 +76,7 @@ M._installed_keymaps = keymaps_mod.installed_keymaps
 ---@param keymaps table|boolean|nil Keymap table or false to disable
 ---@param force? boolean If true, overrides existing non-Unwind keymaps
 function M.install_keymaps(keymaps, force)
-  keymaps_mod.install_keymaps(keymaps, force, {
+  keymaps_mod.install_keymaps(keymaps == true and default_keymaps or keymaps, force, {
     menu = function()
       M.menu()
     end,
@@ -146,8 +148,8 @@ function M.setup(opts)
     M.config.ignore_patterns = valid_patterns
     user_opts.ignore_patterns = nil
   end
-  if user_opts.keymaps == false then
-    M.config.keymaps = false
+  if type(user_opts.keymaps) == 'boolean' then
+    M.config.keymaps = user_opts.keymaps and vim.deepcopy(default_keymaps) or false
     user_opts.keymaps = nil
   end
   local force = user_opts.force_keymaps or false
@@ -401,11 +403,15 @@ end
 ---@param text string
 ---@return table|nil session
 function M.ingest(text, interactive)
-  if not trace.allow_session_update(state.current()) then
+  local original = state.current()
+  if not trace.allow_session_update(original) then
     return
   end
   local was_sidebar_open = sidebar.is_open()
   return ingest.from_text(text, M.config, function(sess)
+    if state.current() ~= original or not trace.allow_session_update(original) then
+      return false
+    end
     state.set_current(sess)
     M.rebuild_derived(sess)
     if was_sidebar_open then

@@ -192,13 +192,13 @@ do
   local stat = (vim.uv or vim.loop).fs_stat(u_file)
   assert_true(stat ~= nil, 'file exists on disk')
 
-  -- Mock io.open to simulate read failure specifically on u_file with mode "r"
-  local orig_io_open = io.open
-  io.open = function(path, mode) -- luacheck: globals io.open
-    if vim.fs.normalize(path) == vim.fs.normalize(u_file) and (mode == 'r' or mode == nil) then
-      return nil
+  -- Simulate a read failure on the existing snapshot.
+  local orig_fs_open = vim.uv.fs_open
+  vim.uv.fs_open = function(path, mode, ...)
+    if vim.fs.normalize(path) == vim.fs.normalize(u_file) and mode == 'r' then
+      return nil, 'permission denied', 'EACCES'
     end
-    return orig_io_open(path, mode)
+    return orig_fs_open(path, mode, ...)
   end
 
   local loaded_unreadable = persistence.load(unreadable_root)
@@ -209,8 +209,7 @@ do
   local save_blocked = persistence.save(unreadable_root, {})
   assert_eq(save_blocked, false, 'refused to overwrite unreadable file')
 
-  -- Restore io.open
-  io.open = orig_io_open -- luacheck: globals io.open
+  vim.uv.fs_open = orig_fs_open
 
   -- File content on disk is completely untouched
   local f_check = io.open(u_file, 'r')
@@ -437,6 +436,18 @@ do
   -- Save attempt succeeds on valid state
   local saved_ok = persistence.save(test_root, loaded)
   assert_true(saved_ok)
+end
+
+print('--> [Persistence Val] Ruby resolution metadata survives a save and reload...')
+do
+  local resolution = { manager = 'system', ruby_version = '3.3.0', gem = 'example', gem_version = '1.2.3' }
+  local loaded = persistence.load(test_root)
+  loaded[1].raw_frames[1].resolution = resolution
+  loaded[1].raw_frames[2] = { path = 'legacy.rb', line = 1, resolution = 'legacy' }
+  assert_true(persistence.save(test_root, loaded))
+  local frames = persistence.load(test_root)[1].raw_frames
+  assert_true(vim.deep_equal(frames[1].resolution, resolution))
+  assert_eq(frames[2].resolution, 'legacy')
 end
 
 isolated.cleanup()

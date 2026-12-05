@@ -195,7 +195,8 @@ buffer shortcuts are available independently of the global maps.
 :UnwindQuickfix                      *:UnwindQuickfix*
     Open the current frame list in quickfix.
     Verified line shifts use their current coordinates. Locations that require
-    source review appear as invalid [STALE] entries. The command rechecks
+    source review appear as invalid [STALE] entries. Lines outside the source
+    file appear as invalid [N/A] entries. The command rechecks
     source fingerprints and honors 'autoread' for unmodified source
     buffers that changed on disk. Unsaved edits stay intact. If a buffer
     stays outdated, its entry has no jump target. Reload the source and

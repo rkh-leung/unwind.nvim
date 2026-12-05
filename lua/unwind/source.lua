@@ -4,6 +4,7 @@ local git = require('unwind.git')
 local parser = require('unwind.parser')
 local path_util = require('unwind.path')
 local revisions = require('unwind.revisions')
+local api = vim.api
 
 local M = {}
 
@@ -12,6 +13,23 @@ local function absolute(path, root)
     path = root .. '/' .. path
   end
   return vim.fs.normalize(path)
+end
+
+local function loaded_source_buffer(path)
+  local canonical = path_util.real_path(path)
+  local alias
+  for _, buf in ipairs(api.nvim_list_bufs()) do
+    if api.nvim_buf_is_loaded(buf) and vim.bo[buf].buftype == '' then
+      local name = api.nvim_buf_get_name(buf)
+      if name == path then
+        return buf
+      end
+      if not alias and name ~= '' and path_util.real_path(name) == canonical then
+        alias = buf
+      end
+    end
+  end
+  return alias
 end
 
 function M.check_file_availability(path, root, mappings, ctx)
@@ -56,7 +74,7 @@ function M.review(session, frame, ctx)
     if ctx then
       buffer = ctx.buffers[path]
     else
-      buffer = vim.fn.bufnr(path)
+      buffer = loaded_source_buffer(path)
     end
   end
   if buffer and (buffer < 1 or not vim.api.nvim_buf_is_loaded(buffer)) then
@@ -118,6 +136,18 @@ function M.read_lines(target, ctx)
     return vim.api.nvim_buf_get_lines(target.buffer, 0, -1, false)
   end
   return git.disk_lines(target.path, ctx)
+end
+
+--- Check a reviewed source whose buffer is current (or has unsaved edits).
+function M.has_line(target, ctx)
+  if target.line < 1 then
+    return false
+  end
+  if target.buffer and api.nvim_buf_is_loaded(target.buffer) then
+    return target.line <= api.nvim_buf_line_count(target.buffer)
+  end
+  local lines = git.disk_lines(target.path, ctx)
+  return lines ~= nil and target.line <= math.max(1, #lines)
 end
 
 function M.matches_verified_line(target, frame, text)

@@ -205,6 +205,22 @@ local function frame_location(frame, legacy)
   end
 end
 
+local function validate_resolution(value)
+  if type(value) == 'string' then
+    return value
+  end
+  if type(value) ~= 'table' then
+    return
+  end
+  local resolution = {}
+  for _, field in ipairs({ 'manager', 'ruby_version', 'gem', 'gem_version', 'revision', 'stdlib_module' }) do
+    if type(value[field]) == 'string' then
+      resolution[field] = value[field]
+    end
+  end
+  return next(resolution) and resolution or nil
+end
+
 --- Validate a decoded frame. Older writers could persist zero coordinates.
 local function validate_frame(f)
   local path, line, col = frame_location(f, true)
@@ -236,7 +252,7 @@ local function validate_frame(f)
     raw_line = raw_line,
     external = type(f.external) == 'boolean' and f.external or nil,
     source_kind = type(f.source_kind) == 'string' and f.source_kind or nil,
-    resolution = type(f.resolution) == 'string' and f.resolution or nil,
+    resolution = validate_resolution(f.resolution),
     note = note,
     checkout = validate_checkout(f.checkout),
     checkout_pending = f.checkout_pending == true or nil,
@@ -259,17 +275,88 @@ local function read_snapshot(filepath)
   if stat.type ~= 'file' then
     return nil, 'not a regular file'
   end
-  local f, open_err = io.open(filepath, 'r')
-  if not f then
+  -- libuv reads binary bytes and sets delete sharing on Windows.
+  local fd, open_err = uv.fs_open(filepath, 'r', 0)
+  if not fd then
     return nil, open_err
   end
-  local content, read_err = f:read('*all')
-  f:close()
-  return content, read_err
+  local opened, stat_err = uv.fs_fstat(fd)
+  local content, read_err
+  if opened and opened.type == 'file' then
+    content, read_err = uv.fs_read(fd, math.max(1, opened.size), 0)
+  end
+  uv.fs_close(fd)
+  if not content then
+    return nil, read_err or stat_err or 'not a regular file'
+  elseif #content ~= opened.size then
+    return nil, 'session snapshot changed during read'
+  end
+  return content
 end
 
 local function snapshot_id(content)
   return content and vim.fn.sha256(content)
+end
+
+local function recover_lock(lock, owner, host)
+  local entries, err = uv.fs_scandir(lock)
+  if not entries then
+    return nil, err
+  end
+  local previous = uv.fs_scandir_next(entries)
+  local previous_host, pid
+  if previous then
+    previous_host, pid = previous:match('^(%x+)%.(%d+)%.%d+$')
+  end
+  if not pid or uv.fs_scandir_next(entries) then
+    return nil, 'Lock has no recognized owner. Close all editors using this store before removing ' .. lock
+  end
+  if previous_host ~= host then
+    return nil, 'Another host owns the project lock.'
+  end
+
+  local _, _, code = uv.kill(tonumber(pid), 0)
+  if code ~= 'ESRCH' then
+    return nil, 'Another process owns the project lock.'
+  end
+  -- Only one writer can rename this particular owner's marker. A newer lock
+  -- has a different marker, so a delayed reclaimer cannot take it over.
+  return uv.fs_rename(lock .. '/' .. previous, lock .. '/' .. owner)
+end
+
+local function acquire_lock(lock, owner, host)
+  -- Older versions acquire an empty directory at this path. An exclusive
+  -- mkdir also contends with those writers without replacing their lock.
+  local made, mkdir_err, code = uv.fs_mkdir(lock, 448)
+  if not made then
+    if code == 'EEXIST' then
+      local stat = uv.fs_lstat(lock)
+      if stat and stat.type == 'directory' then
+        return recover_lock(lock, owner, host)
+      end
+    end
+    return nil, mkdir_err
+  end
+
+  -- Ownership must be visible before any store access. An empty directory is
+  -- treated conservatively, whether a legacy writer or an interrupted mkdir left it.
+  local fd, open_err = uv.fs_open(lock .. '/' .. owner, 'wx', 384)
+  if not fd then
+    uv.fs_rmdir(lock)
+    return nil, open_err
+  end
+  uv.fs_close(fd)
+  return true
+end
+
+local function release_lock(lock, stage, owner)
+  -- Move the directory out of the way before removing the owner marker.
+  if uv.fs_rename(lock, stage) then
+    uv.fs_unlink(stage .. '/' .. owner)
+    uv.fs_rmdir(stage)
+  else
+    vim.notify('Unwind: Could not release project lock at ' .. lock, vim.log.levels.WARN)
+  end
 end
 
 --- Load persisted sessions from disk for a given project root
@@ -499,13 +586,16 @@ function M.save(root, sessions)
   end
 
   local lock = filepath .. '.lock'
-  local locked, lock_err = uv.fs_mkdir(lock, 448)
+  local host = vim.fn.sha256(uv.os_gethostname() or ''):sub(1, 16)
+  local owner = ('%s.%d.%.0f'):format(host, uv.os_getpid(), uv.hrtime())
+  local stage = lock .. '.' .. owner
+  local locked, lock_err = acquire_lock(lock, owner, host)
   if not locked then
     vim.notify('Unwind: Could not lock project sessions: ' .. tostring(lock_err), vim.log.levels.ERROR)
     return false
   end
 
-  local tmp_path = filepath .. '.tmp.' .. tostring(uv.hrtime())
+  local tmp_path
   local ok, saved, err = pcall(function()
     local content, read_err = read_snapshot(filepath)
     if content == nil then
@@ -522,22 +612,23 @@ function M.save(root, sessions)
       return false, 'Project sessions changed on disk. Use Reload saved sessions in :UnwindMenu, then retry.'
     end
 
-    local f, open_err = io.open(tmp_path, 'w')
-    if not f then
+    local path = filepath .. '.tmp.' .. owner
+    local fd, open_err = uv.fs_open(path, 'wx', 384)
+    if not fd then
       return false, open_err
     end
-    local wrote, write_err = f:write(json_text)
-    local flushed, flush_err = f:flush()
-    local closed, close_err = f:close()
-    if not (wrote and flushed and closed) then
-      return false, write_err or flush_err or close_err
+    tmp_path = path
+    local wrote, write_err = uv.fs_write(fd, json_text, 0)
+    local closed, close_err = uv.fs_close(fd)
+    if wrote ~= #json_text or not closed then
+      return false, write_err or close_err or 'short write'
     end
-    return os.rename(tmp_path, filepath)
+    return uv.fs_rename(tmp_path, filepath)
   end)
-  if not (ok and saved) then
-    pcall(os.remove, tmp_path)
+  if tmp_path and not (ok and saved) then
+    uv.fs_unlink(tmp_path)
   end
-  uv.fs_rmdir(lock)
+  release_lock(lock, stage, owner)
   if not (ok and saved) then
     local message = tostring(ok and err or saved)
     vim.notify('Unwind: Failed to save project sessions: ' .. message, vim.log.levels.ERROR)

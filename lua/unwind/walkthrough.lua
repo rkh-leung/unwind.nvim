@@ -146,12 +146,10 @@ local function inspect(title, lines, filetype)
   vim.bo[buf].filetype = filetype
   api.nvim_buf_set_lines(buf, 0, -1, false, lines)
   vim.bo[buf].modified = false
-  local current = api.nvim_get_current_win()
-  local win
-  if api.nvim_win_get_config(current).relative ~= '' then
+  if api.nvim_win_get_config(0).relative ~= '' then
     local width = math.max(1, math.min(vim.o.columns - 4, math.floor(vim.o.columns * 0.8)))
     local height = math.max(1, math.min(#lines, vim.o.lines - 6))
-    win = api.nvim_open_win(buf, true, {
+    api.nvim_open_win(buf, true, {
       relative = 'editor',
       row = 2,
       col = 2,
@@ -163,11 +161,10 @@ local function inspect(title, lines, filetype)
     })
   else
     vim.cmd('botright split')
-    win = api.nvim_get_current_win()
-    api.nvim_win_set_buf(win, buf)
+    api.nvim_win_set_buf(0, buf)
   end
   vim.keymap.set('n', 'q', function()
-    api.nvim_win_close(win, true)
+    require('unwind.sidebar').close_view(api.nvim_get_current_win(), true)
   end, { buffer = buf })
   return buf
 end

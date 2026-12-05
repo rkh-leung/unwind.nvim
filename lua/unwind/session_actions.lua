@@ -73,6 +73,7 @@ function M.rebuild_derived(session, config, root, force, availability)
     root = root,
     filter_vendor = session.filter_enabled,
     ignore_patterns = config.ignore_patterns,
+    file_identity = git.path,
   })
 
   session.frames = collected.frames
@@ -178,7 +179,7 @@ function M.refresh_active_presentation(session, trace_already_rendered)
   end
 
   local text = vim.api.nvim_buf_get_lines(buf, target.line - 1, target.line, false)[1]
-  if source.matches_verified_line(target, frame, text) then
+  if text and source.matches_verified_line(target, frame, text) then
     decorator.render(buf, target.line, idx, frame.method, frame.file, #session.frames, {
       origin = frame.origin,
       note = frame.note,

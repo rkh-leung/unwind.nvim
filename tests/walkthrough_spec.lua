@@ -242,3 +242,13 @@ unwind.activate_session(reopened)
 assert(vim.iter(api.nvim_list_wins()):any(function(window)
   return vim.wo[window].winbar:find('Imported stack trace', 1, true)
 end))
+
+-- An inspection from a normal window is a split. It can become the only window.
+vim.cmd.UnwindWalkthrough()
+press('q')
+vim.cmd('UnwindExport mcp')
+local inspection = api.nvim_get_current_buf()
+assert(vim.bo[inspection].filetype == 'json')
+vim.cmd.only()
+press('q')
+assert(not api.nvim_buf_is_valid(inspection) and #api.nvim_tabpage_list_wins(0) == 1)

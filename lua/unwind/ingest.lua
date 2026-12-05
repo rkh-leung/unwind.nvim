@@ -38,9 +38,10 @@ local function capture_session(root, frames, text, config, activate, prepare, re
     if not can_reuse and still_current and not still_current() then
       return
     end
-    if activate(session, can_reuse and context or nil) ~= false then
-      report()
+    if activate(session, can_reuse and context or nil) == false then
+      return
     end
+    report()
     return session
   end
 
@@ -72,7 +73,12 @@ local function ingest_text(text, config, activate, prepare, input)
   local max_bytes = math.floor(config.max_input_bytes or default_max_bytes)
   local byte_limit = #text > max_bytes and max_bytes or nil
   if byte_limit then
+    local next_byte = text:sub(byte_limit + 1, byte_limit + 1)
     text = text:sub(1, byte_limit)
+    if next_byte ~= '\r' and next_byte ~= '\n' then
+      -- A coordinate or method can look complete even when cut in the middle.
+      text = text:sub(1, text:match('^.*()[\r\n]') or 0)
+    end
   end
 
   local root = vim.fs.normalize(vim.fn.getcwd())

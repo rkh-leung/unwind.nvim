@@ -109,6 +109,74 @@ workflow('quickfix omits any jump target for a stale recorded location', functio
   assert(item.bufnr == 0, 'native quickfix can jump to a stale target even when the entry is invalid')
 end)
 
+workflow('a loaded target honors the same nohidden failure contract as an unloaded target', function(root)
+  local target = root .. '/other.lua'
+  assert(vim.fn.writefile({ 'return 3' }, target) == 0)
+  local loaded = vim.fn.bufadd(target)
+  vim.fn.bufload(loaded)
+  local session = assert(unwind.ingest('source.lua:2\nother.lua:1'))
+  local old = api.nvim_get_current_buf()
+  local hidden = vim.o.hidden
+  vim.o.hidden = false
+  api.nvim_buf_set_lines(old, 0, 1, false, { '-- unsaved change' })
+  local ok, selected, opened = pcall(unwind.jump_to_frame, 2)
+  vim.o.hidden = hidden
+  assert(vim.bo[old].modified and api.nvim_get_current_buf() == old)
+  vim.bo[old].modified = false
+  assert(ok, selected)
+  assert(selected and not opened and session.active_index == 2)
+end)
+
+workflow('a recorded line beyond EOF has no jump or quickfix destination', function(root)
+  assert(vim.fn.writefile({ 'return 3' }, root .. '/other.lua') == 0)
+  local session = assert(unwind.ingest('source.lua:2\nsource.lua:99\nother.lua:99'))
+  local position = api.nvim_win_get_cursor(0)
+  local selected, opened = unwind.jump_to_frame(2)
+  assert(selected and not opened and session.active_index == 2)
+  assert(vim.deep_equal(api.nvim_win_get_cursor(0), position))
+  vim.cmd.UnwindQuickfix()
+  local items = vim.fn.getqflist()
+  assert(items[1].valid == 1 and items[1].lnum == 2)
+  for index = 2, 3 do
+    assert(items[index].valid == 0 and items[index].bufnr == 0)
+    assert(items[index].text:find('outside the source file', 1, true))
+  end
+end)
+
+workflow('file cycling groups a symlink and its target without collapsing their frames', function(root)
+  local linked, err = vim.uv.fs_symlink(root .. '/source.lua', root .. '/alias.lua')
+  if not linked and vim.fn.has('win32') == 1 then
+    print('Skipping source symlink test: ' .. tostring(err))
+    return
+  end
+  assert(linked, err)
+  assert(vim.fn.writefile({ 'return 3' }, root .. '/other.lua') == 0)
+  local session = assert(unwind.ingest('source.lua:2\nalias.lua:3\nother.lua:1'))
+  assert(#session.frames == 3 and #session.files == 2)
+  assert(session.frames[1].uid ~= session.frames[2].uid)
+  assert(session.frames[1].file_index == session.frames[2].file_index)
+  vim.cmd.UnwindNextFile()
+  assert(session.active_index == 3 and vim.fn.expand('%:t') == 'other.lua')
+  vim.cmd.UnwindPrevFile()
+  assert(session.active_index == 1 and vim.fn.expand('%:t') == 'source.lua')
+end)
+
+workflow('source review matches the literal buffer name', function(root)
+  local literal = root .. '/source[1].lua'
+  local decoy = root .. '/source1.lua'
+  assert(vim.fn.writefile({ 'return 1' }, literal) == 0)
+  assert(vim.fn.writefile({ 'return 2' }, decoy) == 0)
+  vim.fn.bufload(vim.fn.bufadd(decoy))
+  local buf = vim.fn.bufadd(literal)
+  vim.fn.bufload(buf)
+  local source = require('unwind.source')
+  local session = { root = root }
+  local frame = { file = 'source[1].lua', line = 1 }
+  assert(source.review(session, frame).buffer == buf)
+  api.nvim_buf_delete(buf, { force = true })
+  assert(source.review(session, frame).buffer == nil)
+end)
+
 vim.cmd.cd(vim.fn.fnameescape(cwd))
 isolated.cleanup()
 environment.cleanup_all()

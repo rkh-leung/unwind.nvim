@@ -36,6 +36,7 @@ function M.validate(opts)
     add_position = { opts.add_position, 'string', true },
     confirm_sync = { opts.confirm_sync, 'boolean', true },
     picker = { opts.picker, { 'string', 'function' }, true },
+    picker_opts = { opts.picker_opts, 'table', true },
   })
 
   if not ok then

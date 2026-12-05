@@ -4,6 +4,7 @@ local M = {}
 
 --- Track keymaps installed by Unwind so subsequent setup() calls clean up old ones
 M.installed_keymaps = {}
+local installed_callbacks = {}
 
 --- Centralized keymap installer with ownership tracking
 ---@param keymaps table|boolean|nil Keymap table or false to disable
@@ -12,13 +13,13 @@ M.installed_keymaps = {}
 function M.install_keymaps(keymaps, force, callbacks)
   callbacks = callbacks or {}
 
-  for _, lhs in ipairs(M.installed_keymaps) do
-    local map = vim.fn.maparg(lhs, 'n', false, true)
-    if map and map.desc and map.desc:match('^Unwind:') then
-      pcall(vim.keymap.del, 'n', lhs)
+  for _, map in ipairs(vim.api.nvim_get_keymap('n')) do
+    if installed_callbacks[map.callback] == vim.keycode(map.lhs) then
+      pcall(vim.keymap.del, 'n', map.lhs)
     end
   end
   M.installed_keymaps = {}
+  installed_callbacks = {}
 
   if not keymaps or keymaps == false then
     return
@@ -33,6 +34,7 @@ function M.install_keymaps(keymaps, force, callbacks)
       if is_empty or is_unwind or force then
         vim.keymap.set('n', lhs, fn, { desc = desc, silent = true })
         table.insert(M.installed_keymaps, lhs)
+        installed_callbacks[fn] = vim.keycode(lhs)
       end
     end
   end

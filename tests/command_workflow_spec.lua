@@ -189,9 +189,51 @@ cases.replacement = function()
   vim.system = original_system
 end
 
+cases.keymaps = function()
+  local key = '<F8>'
+  local function global_map()
+    for _, map in ipairs(api.nvim_get_keymap('n')) do
+      if map.lhs == key then
+        return map
+      end
+    end
+  end
+
+  unwind.setup({ keymaps = { next = key } })
+  assert(global_map().desc == 'Unwind: Next stack frame')
+  vim.keymap.set('n', key, '<Nop>', { buffer = 0, desc = 'Local mapping' })
+  unwind.setup({ keymaps = false })
+  local shadowed = global_map()
+  assert(vim.fn.maparg(key, 'n', false, true).desc == 'Local mapping')
+  vim.keymap.del('n', key, { buffer = 0 })
+  assert(not shadowed, 'buffer-local mapping hid the global mapping from teardown')
+
+  unwind.setup({ keymaps = { next = key } })
+  vim.keymap.set('n', key, '<Nop>', { desc = 'Replacement mapping' })
+  unwind.setup({ keymaps = false })
+  assert(global_map().desc == 'Replacement mapping')
+  vim.keymap.del('n', key)
+
+  unwind.setup({ keymaps = true })
+  assert(unwind.config.keymaps.next == ']u')
+  assert(vim.fn.maparg(']u', 'n', false, true).desc == 'Unwind: Next stack frame')
+  unwind.setup({ keymaps = false })
+
+  local previous = unwind.config
+  local notify, message = vim.notify
+  vim.notify = function(text)
+    message = text
+  end
+  local ok, err = pcall(unwind.setup, { picker_opts = true, picker = 'select' })
+  vim.notify = notify
+  assert(ok, err)
+  assert(unwind.config == previous, 'invalid picker_opts should leave configuration intact')
+  assert(message and message:find('picker_opts', 1, true), 'setup should explain the invalid option')
+end
+
 local isolated = env.setup_isolated_env()
 local checkout = vim.fn.getcwd()
-for _, name in ipairs({ 'root', 'reentry', 'filter', 'index', 'selector', 'replacement' }) do
+for _, name in ipairs({ 'root', 'reentry', 'filter', 'index', 'selector', 'replacement', 'keymaps' }) do
   if not vim.env.UNWIND_COMMAND_CASE or vim.env.UNWIND_COMMAND_CASE == name then
     print('--> Command workflow: ' .. name)
     unwind.clear()

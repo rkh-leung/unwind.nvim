@@ -91,14 +91,15 @@ function M.frame_classifier(root, ignore_patterns)
   end
 end
 
---- Collects and deduplicates parsed frames by unique file path (using resolved_path or file).
+--- Collects and deduplicates parsed frames by file identity.
 --- Retains original occurrence order (first file implicated in trace at index 1).
 --- Tracks total frame count and primary line for each unique file.
 --- Assigns frame.raw_index for fast O(1) mutations.
 --- Avoids allocating duplicate frame arrays when filtering is disabled.
+--- opts.file_identity can resolve aliases of a navigable absolute path to the same key.
 --- NOTE: This function mutates the passed-in frame objects to assign `raw_index` and `file_index`.
 ---@param frames table[] List of frame objects
----@param opts? { root?: string, filter_vendor?: boolean, ignore_patterns?: string[] }
+---@param opts? table
 ---@return { files: table[], frames: table[] }
 function M.collect(frames, opts)
   opts = opts or {}
@@ -117,11 +118,20 @@ function M.collect(frames, opts)
   end
 
   local files = {}
-  local file_map = {}
+  local file_map, keys = {}, {}
 
   for frame_idx, frame in ipairs(active_frames) do
     local raw_key = frame.resolved_path or frame.file
-    local canonical_key = path_util.comparison_key(raw_key)
+    local canonical_key = keys[raw_key]
+    if not canonical_key then
+      local identity = opts.file_identity and frame.navigable ~= false and path_util.is_absolute(raw_key)
+          and opts.file_identity(raw_key)
+        or raw_key
+      canonical_key = path_util.comparison_key(identity)
+      if raw_key then
+        keys[raw_key] = canonical_key
+      end
+    end
 
     local existing_idx = file_map[canonical_key]
 

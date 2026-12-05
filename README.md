@@ -22,40 +22,15 @@ With other plugin managers, put the plugin on the runtime path and call `require
 
 ## Quick demo: Walk through Unwind itself
 
-With Unwind installed, run this from the `unwind.nvim` checkout. It builds a six-frame trace from the `:UnwindClipboard` source and opens it in Neovim.
+With Unwind installed, open the runtime capture from the `unwind.nvim` checkout.
 
 ```sh
-unwind_trace=$(mktemp)
-frame() {
-  awk -v anchor="$2" -v name="$3" '
-    index($0, anchor) == 1 { printf "    at %s (%s:%d:1)\n", name, FILENAME, FNR; exit }
-  ' "$1"
-}
-{
-  frame plugin/unwind.lua "vim.api.nvim_create_user_command('UnwindClipboard'" UnwindClipboard
-  frame lua/unwind/init.lua 'function M.ingest_clipboard(' ingest_clipboard
-  frame lua/unwind/ingest.lua 'function M.from_clipboard(' from_clipboard
-  frame lua/unwind/parser.lua 'function M.parse(' parse
-  frame lua/unwind/init.lua 'function M.activate_session(' activate_session
-  frame lua/unwind/navigation.lua 'function M.jump_to_frame(' jump_to_frame
-} > "$unwind_trace"
-UNWIND_DEMO_TRACE="$unwind_trace" nvim -c 'UnwindFile $UNWIND_DEMO_TRACE'
+nvim -c 'UnwindFile doc/unwind_call_trace.txt'
 ```
 
-The right-hand sidebar shows the imported frames in walkthrough order. Line numbers follow your checkout, and the default-width sidebar shortens longer names.
+Neovim opens the `:UnwindClipboard` command definition on the left. Press `]u` to follow clipboard import through `from_clipboard`, `parse_for_import`, session activation, and the first source jump. Press `[u` to go back, or focus the sidebar and press Enter on any row. Press `a` on a sidebar row to add a note and `s` to save the session. The [capture](doc/unwind_call_trace.txt) explains how the rows were collected and labels the later workflows, including sync, persistence, and walkthrough approval.
 
-```text
-  1 UnwindClipboard  unwind.lua:10
-  2 ingest_clipboard  init.lua:400
-  3 from_clipboard  ingest.lua:80
-  4 parse  parser.lua:616
-  5 activate_session  init.lua:270
-  6 jump_to_fram  navigation.lua:53
-```
-
-Neovim opens the command definition on the left. Press `]u` to follow the handler into the clipboard reader, which reads the `+` register and calls the parser. The next steps show how Unwind activates the parsed session and jumps to its first frame. Press `[u` to go back, or focus the sidebar and press Enter on any row. Press `a` on a sidebar row to add a note and `s` to save the session.
-
-To try the Codex walkthrough with the same trace, run `:UnwindWalkthrough` and press `i` to inspect the selected frames. Back in the chat, press `e` and ask for a draft explaining how clipboard import reaches the first source jump. Return to Normal mode and press `y` to approve and send. Press `o` when the draft is ready to open it as an editable trace with notes.
+To try the Codex walkthrough, run `:UnwindWalkthrough` and select the clipboard import frames. Press `i` to inspect the attachment. Back in the chat, press `e` and ask for a draft explaining how clipboard import reaches the first source jump. Return to Normal mode and press `y` to approve and send. Press `o` when the draft is ready to open it as an editable trace with notes.
 
 ## Start a session
 
@@ -68,7 +43,7 @@ Open Neovim in the checkout you want to debug. A new import or manual investigat
 
 Larger imports review sources in the background before opening the trace. Keep the originating window and buffer current until the review finishes.
 
-An import reports how many frames it retained, including frames hidden by the sidebar filter. It warns when the byte limit cuts the input or the frame limit drops a recognized frame. If both limits apply, the summary names both. Reaching the frame limit exactly, with only non-frame text left, does not produce a warning.
+An import reports how many frames it retained, including frames hidden by the sidebar filter. It warns when the byte limit cuts the input or the frame limit drops a recognized frame. If the byte limit cuts a line in the middle, Unwind skips that line. If both limits apply, the summary names both. Reaching the frame limit exactly, with only non-frame text left, does not produce a warning.
 
 The parser recognizes Raygun/.NET, Java, Rust backtraces and compiler diagnostics, Node.js/V8, Python, Ruby, and common `file:line[:column]` text. For manual locations, Unwind uses the enclosing function or method when an applicable Tree-sitter parser is available and falls back to the cursor location. It has language-specific adapters for Lua, Python, JavaScript, TypeScript, Rust, Go, C, C++, and Ruby.
 
@@ -247,7 +222,7 @@ Pass any of these options to `require("unwind").setup({ ... })`.
 | `picker` | `"auto"` | Use `"fzf-lua"`, `"telescope"`, `"snacks"`, `"mini.pick"`, `"select"`, a registered name, or a Lua function. |
 | `picker_opts` | `{}` | Options passed to the selected picker integration. The built-in `vim.ui.select` fallback uses its own defaults. |
 | `export.fallback_context_lines` | `10` | Total lines in the fallback excerpt around the frame. |
-| `keymaps` | See below | Configure global normal-mode mappings. Set to `false` to disable them. |
+| `keymaps` | See below | Configure global normal-mode mappings. Set to `false` to disable them or `true` to restore the defaults. |
 | `force_keymaps` | `false` | Allow Unwind's global mappings to override existing mappings. |
 
 ```lua
