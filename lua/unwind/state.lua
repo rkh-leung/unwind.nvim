@@ -75,6 +75,21 @@ function M.ensure_sessions_loaded(root)
   return M.raw.sessions
 end
 
+--- Replace the cached list only after a successful read of the project snapshot.
+function M.reload_sessions(root)
+  root = vim.fs.normalize(root)
+  local loaded = persistence.load(root)
+  if persistence.is_corrupted(root) then
+    return nil
+  end
+
+  M.sessions_by_root[root] = loaded
+  if M.raw.sessions_root == root then
+    M.raw.sessions = loaded
+  end
+  return loaded
+end
+
 --- Backwards-compatible state metatable
 --- Delegates top-level queries (unwind.state.frames, unwind.state.root, etc.)
 M.compat = setmetatable({}, {

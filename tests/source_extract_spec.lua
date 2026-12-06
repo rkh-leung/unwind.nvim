@@ -56,6 +56,11 @@ do
   assert_eq(res1.is_modified, false)
   assert_eq(res1.lines[1], 'def disk_version():')
 
+  local crlf_path = temp_dir .. '/crlf.py'
+  assert_eq(vim.fn.writefile({ 'def crlf():\r', '    return 3\r', '' }, crlf_path, 'b'), 0)
+  local crlf = assert(source_extract.read_source(crlf_path, true))
+  assert_true(vim.deep_equal(crlf.lines, { 'def crlf():', '    return 3' }))
+
   -- Open buffer and make unsaved modifications
   local bufnr = vim.fn.bufadd(file_path)
   vim.fn.bufload(bufnr)

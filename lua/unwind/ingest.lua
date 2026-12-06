@@ -8,10 +8,18 @@ local events = require('unwind.events')
 local git = require('unwind.git')
 
 local M = {}
+local default_max_bytes = 2 * 1024 * 1024
 
-local function capture_session(root, frames, text, config, activate, prepare)
+local function capture_session(root, frames, text, config, activate, prepare, report)
   local function capture(checkouts, work)
     local context = git.context(checkouts, work)
+    if work then
+      local resolution = parser.resolution_context(root, config.path_mappings, nil, work)
+      for _, frame in ipairs(frames) do
+        work.checkpoint()
+        parser.resolve_frame(frame, resolution)
+      end
+    end
     local session = sessions.prepare_create({
       root = root,
       frames = frames,
@@ -22,12 +30,18 @@ local function capture_session(root, frames, text, config, activate, prepare)
     return session, context
   end
 
-  local function publish(session, context)
+  local function publish(session, context, still_current)
     context.track_buffer, context.track_path = nil, nil
     -- Creation listeners can change buffers or checkouts before activation.
     local can_reuse = not events.has_listeners('session_created')
     events.emit('session_created', session)
-    activate(session, can_reuse and context or nil)
+    if not can_reuse and still_current and not still_current() then
+      return
+    end
+    if activate(session, can_reuse and context or nil) == false then
+      return
+    end
+    report()
     return session
   end
 
@@ -35,6 +49,54 @@ local function capture_session(root, frames, text, config, activate, prepare)
     return
   end
   return publish(capture())
+end
+
+local function report_import(count, byte_limit, frame_limit, input)
+  local lines = { ('Unwind: Retained %d frame%s.'):format(count, count == 1 and '' or 's') }
+  if byte_limit then
+    lines[#lines + 1] = ('Byte limit truncated input (%d byte%s).'):format(byte_limit, byte_limit == 1 and '' or 's')
+  end
+  if frame_limit then
+    lines[#lines + 1] = ('Frame limit truncated trace (%d frame%s).'):format(
+      frame_limit,
+      frame_limit == 1 and '' or 's'
+    )
+  end
+  if count == 0 then
+    lines[#lines + 1] = ('No stack frames recognized in %s.'):format(input)
+  end
+  local level = (byte_limit or frame_limit or count == 0) and vim.log.levels.WARN or vim.log.levels.INFO
+  vim.notify(table.concat(lines, ' '), level)
+end
+
+local function ingest_text(text, config, activate, prepare, input)
+  local max_bytes = math.floor(config.max_input_bytes or default_max_bytes)
+  local byte_limit = #text > max_bytes and max_bytes or nil
+  if byte_limit then
+    local next_byte = text:sub(byte_limit + 1, byte_limit + 1)
+    text = text:sub(1, byte_limit)
+    if next_byte ~= '\r' and next_byte ~= '\n' then
+      -- A coordinate or method can look complete even when cut in the middle.
+      text = text:sub(1, text:match('^.*()[\r\n]') or 0)
+    end
+  end
+
+  local root = vim.fs.normalize(vim.fn.getcwd())
+  local frames, frame_limit = parser.parse_for_import(text, {
+    root = root,
+    path_mappings = config.path_mappings,
+    max_frames = config.max_frames,
+  })
+  local retained = #frames
+  local function report()
+    report_import(retained, byte_limit, frame_limit, input)
+  end
+  if retained == 0 then
+    report()
+    return nil
+  end
+
+  return capture_session(root, frames, text, config, activate, prepare, report)
 end
 
 --- Ingest a raw plain-text stacktrace string
@@ -47,29 +109,7 @@ function M.from_text(text, config, activate_fn, prepare)
     vim.notify('Unwind: Ingested text is empty.', vim.log.levels.WARN)
     return nil
   end
-
-  local max_bytes = config.max_input_bytes or (2 * 1024 * 1024)
-  if #text > max_bytes then
-    vim.notify(
-      string.format('Unwind: Ingested text exceeds maximum limit (%d bytes), truncating.', max_bytes),
-      vim.log.levels.WARN
-    )
-    text = text:sub(1, max_bytes)
-  end
-
-  local root = vim.fs.normalize(vim.fn.getcwd())
-
-  local frames = parser.parse(text, {
-    root = root,
-    path_mappings = config.path_mappings,
-    max_frames = config.max_frames,
-  })
-  if #frames == 0 then
-    vim.notify('Unwind: No stack frames recognized in input.', vim.log.levels.WARN)
-    return nil
-  end
-
-  return capture_session(root, frames, text, config, activate_fn, prepare)
+  return ingest_text(text, config, activate_fn, prepare, 'input')
 end
 
 --- Ingest stacktrace from clipboard register '+'
@@ -83,29 +123,7 @@ function M.from_clipboard(config, activate_fn, prepare)
     vim.notify('Unwind: Clipboard (+) is empty.', vim.log.levels.WARN)
     return nil
   end
-
-  local max_bytes = config.max_input_bytes or (2 * 1024 * 1024)
-  if #text > max_bytes then
-    vim.notify(
-      string.format('Unwind: Ingested text exceeds maximum limit (%d bytes), truncating.', max_bytes),
-      vim.log.levels.WARN
-    )
-    text = text:sub(1, max_bytes)
-  end
-
-  local root = vim.fs.normalize(vim.fn.getcwd())
-
-  local frames = parser.parse(text, {
-    root = root,
-    path_mappings = config.path_mappings,
-    max_frames = config.max_frames,
-  })
-  if #frames == 0 then
-    vim.notify('Unwind: No stack frames recognized in clipboard.', vim.log.levels.WARN)
-    return nil
-  end
-
-  return capture_session(root, frames, text, config, activate_fn, prepare)
+  return ingest_text(text, config, activate_fn, prepare, 'clipboard')
 end
 
 --- Ingest stacktrace from a 1-indexed line range
@@ -158,21 +176,20 @@ function M.from_file(filepath, config, activate_fn, prepare)
   end
 
   local expanded_path = vim.fn.expand(filepath)
-  local f = io.open(expanded_path, 'r')
+  local f = io.open(expanded_path, 'rb')
   if not f then
     vim.notify('Unwind: Could not open file: ' .. tostring(expanded_path), vim.log.levels.ERROR)
     return
   end
 
-  local limit = config.max_input_bytes or (2 * 1024 * 1024)
-  local ok, content = pcall(function()
-    return f:read(limit + 1)
-  end)
+  -- One extra byte distinguishes exact-size input from a truncated read.
+  local limit = math.floor(config.max_input_bytes or default_max_bytes)
+  local ok, content, read_error = pcall(f.read, f, limit + 1)
   f:close()
 
-  if not ok then
+  if not ok or read_error then
     vim.notify(
-      'Unwind: Error reading file ' .. tostring(expanded_path) .. ': ' .. tostring(content),
+      'Unwind: Error reading file ' .. tostring(expanded_path) .. ': ' .. tostring(ok and read_error or content),
       vim.log.levels.ERROR
     )
     return
@@ -183,15 +200,7 @@ function M.from_file(filepath, config, activate_fn, prepare)
     return
   end
 
-  if #content > limit then
-    vim.notify(
-      string.format('Unwind: Ingested file exceeds maximum limit (%d bytes), truncating.', limit),
-      vim.log.levels.WARN
-    )
-    content = content:sub(1, limit)
-  end
-
-  return M.from_text(content, config, activate_fn, prepare)
+  return ingest_text(content, config, activate_fn, prepare, 'file')
 end
 
 return M

@@ -9,8 +9,12 @@ local raw = {
   { file = root .. '-one/hidden/shared.lua', line = 10, raw_line = 'local telemetry' },
 }
 local session = {
-  root = root, id = 'trace-A', name = 'Local name', note = 'local session note',
-  raw_frames = raw, frames = { raw[2], raw[5] },
+  root = root,
+  id = 'trace-A',
+  name = 'Local name',
+  note = 'local session note',
+  raw_frames = raw,
+  frames = { raw[2], raw[5] },
 }
 local capture = attachment.capture(session)
 assert(attachment.is_current(capture, session))
@@ -36,13 +40,18 @@ local payload = table.concat(attachment.lines(all), '\n')
 assert(not payload:find(root, 1, true) and not payload:find('local ', 1, true))
 assert(vim.deep_equal(vim.json.decode(payload), all.wire))
 assert(attachment.validate(all, {
-  snapshot = all.wire.snapshot, steps = { { id = 'frame-2', note = 'μ position' }, { id = 'frame-1', note = 'repeat' } },
+  snapshot = all.wire.snapshot,
+  steps = { { id = 'frame-2', note = 'μ position' }, { id = 'frame-1', note = 'repeat' } },
 }))
 for _, note in ipairs({ '', '   ', ' 　', 'a\tb', 'a\0b', 'a\nb', 'a b', string.rep('é', 1001), {} }) do
-  assert(not pcall(attachment.validate, all, { snapshot = all.wire.snapshot, steps = { { id = 'frame-1', note = note } } }))
+  assert(
+    not pcall(attachment.validate, all, { snapshot = all.wire.snapshot, steps = { { id = 'frame-1', note = note } } })
+  )
 end
 assert(not pcall(attachment.validate, all, {
-  snapshot = all.wire.snapshot, unexpected = true, steps = { { id = 'frame-1', note = 'valid' } },
+  snapshot = all.wire.snapshot,
+  unexpected = true,
+  steps = { { id = 'frame-1', note = 'valid' } },
 }))
 attachment.select(capture, 'clear')
 assert(#capture.attachment.wire.evidence == 0 and next(capture.attachment.entries) == nil)

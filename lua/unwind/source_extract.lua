@@ -121,7 +121,7 @@ function M.read_source(abs_path, disk_only, ctx)
     return nil
   end
 
-  local lines = vim.split(content, '\n', { plain = true })
+  local lines = vim.split(content:gsub('\r\n', '\n'), '\n', { plain = true })
   if content == '' or content:sub(-1) == '\n' then
     -- A final line terminator does not create another source line.
     table.remove(lines)
@@ -255,7 +255,7 @@ end
 function M.extract(abs_path, target_line, opts, ctx)
   opts = opts or {}
   local method_hint = opts.method_hint
-  local fallback_lines_count = opts.fallback_context_lines or 10
+  local fallback_lines_count = math.floor(opts.fallback_context_lines or 10)
   local cache_key = opts.disk_only and (abs_path .. '\0disk') or abs_path
 
   local file_entry = nil

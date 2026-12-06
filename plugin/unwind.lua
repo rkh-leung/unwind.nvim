@@ -94,13 +94,20 @@ vim.api.nvim_create_user_command('UnwindRuntimeRevision', function(opts)
   require('unwind').set_runtime_revision(opts.args)
 end, { nargs = '?', desc = 'Set or clear the trace runtime commit SHA' })
 
-vim.api.nvim_create_user_command('UnwindSearch', function()
-  require('unwind').search()
-end, { desc = 'Fuzzy search call trace frames' })
+local function search_frames(opts)
+  require('unwind').search({ all = opts.bang })
+end
 
-vim.api.nvim_create_user_command('UnwindFind', function()
-  require('unwind').search()
-end, { desc = 'Fuzzy search call trace frames (alias for UnwindSearch)' })
+vim.api.nvim_create_user_command(
+  'UnwindSearch',
+  search_frames,
+  { bang = true, desc = 'Fuzzy search call trace frames' }
+)
+vim.api.nvim_create_user_command(
+  'UnwindFind',
+  search_frames,
+  { bang = true, desc = 'Fuzzy search call trace frames (alias for UnwindSearch)' }
+)
 
 vim.api.nvim_create_user_command('UnwindAnnotate', function()
   require('unwind').annotate()
@@ -137,8 +144,11 @@ vim.api.nvim_create_user_command('UnwindExport', function(opts)
   if not scope and vim.tbl_contains(export_scopes, mode) then
     mode, scope = 'full', mode
   end
-  if extra or (mode and not vim.tbl_contains(export_modes, mode))
-      or (scope and (mode == 'mcp' or not vim.tbl_contains(export_scopes, scope))) then
+  if
+    extra
+    or (mode and not vim.tbl_contains(export_modes, mode))
+    or (scope and (mode == 'mcp' or not vim.tbl_contains(export_scopes, scope)))
+  then
     vim.notify('Unwind: Use UnwindExport [full|compact] [all|visible] or UnwindExport mcp.', vim.log.levels.ERROR)
     return
   end
@@ -146,7 +156,11 @@ vim.api.nvim_create_user_command('UnwindExport', function(opts)
     require('unwind.walkthrough').export()
     return
   end
-  require('unwind').export(nil, { mode = mode or 'full', scope = scope or (mode == 'compact' and 'visible' or 'all') }, true)
+  require('unwind').export(
+    nil,
+    { mode = mode or 'full', scope = scope or (mode == 'compact' and 'visible' or 'all') },
+    true
+  )
 end, {
   nargs = '*',
   complete = function(arg, line, cursor)
@@ -168,7 +182,9 @@ end, {
     elseif #args == 1 and (args[1] == 'full' or args[1] == 'compact') then
       choices = export_scopes
     end
-    return vim.tbl_filter(function(choice) return vim.startswith(choice, arg) end, choices)
+    return vim.tbl_filter(function(choice)
+      return vim.startswith(choice, arg)
+    end, choices)
   end,
   desc = 'Export Markdown or inspect a walkthrough attachment',
 })

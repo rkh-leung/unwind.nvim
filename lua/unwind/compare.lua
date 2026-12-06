@@ -2,6 +2,7 @@
 --- Read-only comparison of two persisted session snapshots.
 
 local alignment = require('unwind.alignment')
+local background = require('unwind.background')
 local git = require('unwind.git')
 local path_util = require('unwind.path')
 local revisions = require('unwind.revisions')
@@ -403,6 +404,7 @@ function M.build(baseline, comparison, checkpoint)
 end
 
 function M.open(baseline, comparison)
+  baseline, comparison = vim.deepcopy(baseline), vim.deepcopy(comparison)
   local buf = vim.api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = 'wipe'
   vim.bo[buf].buftype = 'nofile'
@@ -422,30 +424,7 @@ function M.open(baseline, comparison)
   vim.wo[win].linebreak = true
   vim.wo[win].winbar = ' Unwind comparison %= q close '
 
-  local uv = vim.uv or vim.loop
-  local deadline
-  local function checkpoint()
-    if uv.hrtime() >= deadline then
-      coroutine.yield()
-    end
-  end
-  local worker = coroutine.create(function()
-    return M.build(baseline, comparison, checkpoint)
-  end)
-  local function advance()
-    if not vim.api.nvim_buf_is_valid(buf) then
-      return
-    end
-    deadline = uv.hrtime() + 8 * 1000 * 1000
-    local built, lines = coroutine.resume(worker)
-    if built and coroutine.status(worker) ~= 'dead' then
-      vim.defer_fn(advance, 1)
-      return
-    end
-    if not built then
-      vim.notify('Unwind: Could not compare saved traces: ' .. tostring(lines), vim.log.levels.ERROR)
-      lines = { 'Could not compare saved traces.' }
-    end
+  local function render(lines)
     vim.bo[buf].readonly = false
     vim.bo[buf].modifiable = true
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
@@ -465,7 +444,33 @@ function M.open(baseline, comparison)
       end
     end
   end
-  advance()
+  local tick = vim.api.nvim_buf_get_changedtick(buf)
+  local task = background.new({
+    is_current = function()
+      return vim.api.nvim_win_is_valid(win)
+        and vim.api.nvim_win_get_buf(win) == buf
+        and vim.api.nvim_buf_get_changedtick(buf) == tick
+    end,
+    finished = function(reason, err)
+      if reason == 'error' and vim.api.nvim_buf_is_valid(buf) then
+        render({ 'Could not compare saved traces.' })
+        vim.notify('Unwind: Could not compare saved traces: ' .. tostring(err), vim.log.levels.ERROR)
+      end
+    end,
+  })
+  local autocmd = vim.api.nvim_create_autocmd('BufWipeout', {
+    buffer = buf,
+    once = true,
+    callback = function()
+      task:cancel()
+    end,
+  })
+  task:on_cleanup(function()
+    pcall(vim.api.nvim_del_autocmd, autocmd)
+  end)
+  task:run(function(work)
+    return M.build(baseline, comparison, work.checkpoint)
+  end, render, { immediate = true })
   return buf
 end
 

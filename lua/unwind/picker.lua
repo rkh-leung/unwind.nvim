@@ -6,6 +6,9 @@ local navigation = require('unwind.navigation')
 local session_actions = require('unwind.session_actions')
 local hooks = require('unwind.hooks')
 local state = require('unwind.state')
+local frame_model = require('unwind.frames')
+local source = require('unwind.source')
+local git = require('unwind.git')
 
 local M = {}
 
@@ -39,16 +42,8 @@ function M.get_items(session, opts)
     local note = frame.note
     local uid = frame.uid
 
-    -- Resolve canonical path & availability
-    local resolved_path = frame.resolved_path
-    if not resolved_path or resolved_path == '' then
-      resolved_path = frame.path or frame.file
-    end
-    if resolved_path and not require('unwind.path').is_absolute(resolved_path) then
-      resolved_path = vim.fs.normalize(root .. '/' .. resolved_path)
-    end
-
-    local file_entry = (frame.file_index and session.files) and session.files[frame.file_index] or nil
+    local resolved_path = source.path_for(session, frame, frame.location_status)
+    local file_entry = source.file_group(session, frame)
     local is_available = true
     if file_entry and file_entry.available ~= nil then
       is_available = file_entry.available
@@ -96,11 +91,7 @@ function M.build_actions(session, config)
     if not item or item.session ~= session or state.current() ~= session then
       return
     end
-    for index, frame in ipairs(frames or {}) do
-      if (item.uid and frame.uid == item.uid) or (not item.uid and frame == item.frame) then
-        return index, frame
-      end
-    end
+    return frame_model.find(frames, item.uid or frame_model.key(item.frame))
   end
 
   return {
@@ -108,6 +99,11 @@ function M.build_actions(session, config)
       local index = resolve(item, session.frames)
       if index then
         navigation.jump_to_frame(session, index)
+        return
+      end
+      local _, hidden = resolve(item, session.raw_frames)
+      if hidden then
+        navigation.open_hidden_frame(session, hidden)
       end
     end,
     delete = function(item)
@@ -121,12 +117,11 @@ function M.build_actions(session, config)
         return
       end
       local saved = state.ensure_sessions_loaded(session.root)
-      local ok, err = require('unwind.sessions').remove_frame(session, index, saved)
+      local ok, err = require('unwind.sessions').remove_frame(session, index, saved, config)
       if not ok then
         vim.notify('Unwind: Failed to delete frame: ' .. tostring(err), vim.log.levels.ERROR)
         return
       end
-      session_actions.rebuild_derived(session, config)
       session_actions.refresh_active_presentation(session)
     end,
     annotate = function(item)
@@ -181,6 +176,33 @@ function M.search(opts)
     actions.jump(item)
   end
 
+  local function preview_lines(item)
+    if not item or state.current() ~= session then
+      return {}
+    end
+    local _, frame = frame_model.find(session.raw_frames, item.uid or frame_model.key(item.frame))
+    if not frame then
+      return {}
+    end
+    local ctx = git.context()
+    ctx.source_only = true
+    local target = source.review(session, frame, ctx)
+    local lines = source.read_lines(target, ctx)
+    if not lines then
+      local message = target.reason == 'stale' and 'Recorded source changed. Review the frame location.'
+        or 'Source file unavailable.'
+      return { message }
+    end
+    local output = {}
+    local first = math.max(1, target.line - 15)
+    local last = math.min(#lines, target.line + 15)
+    for index = first, last do
+      local marker = index == target.line and '> ' or '  '
+      output[#output + 1] = string.format('%s%4d %s', marker, index, lines[index])
+    end
+    return output
+  end
+
   -- 2. fzf-lua
   if backend == 'fzf-lua' or (backend == 'auto' and pcall(require, 'fzf-lua')) then
     local ok, fzf = pcall(require, 'fzf-lua')
@@ -222,28 +244,7 @@ function M.search(opts)
         },
         previewer = false,
         preview = function(selected)
-          if not selected or not selected[1] then
-            return {}
-          end
-          local it = entry_map[selected[1]]
-          if not it or not it.resolved_path then
-            return {}
-          end
-          local path = it.resolved_path
-          local target_line = it.line or 1
-          local ok_read, file_lines = pcall(vim.fn.readfile, path)
-          if not ok_read or not file_lines then
-            return {}
-          end
-          local context = 15
-          local start_line = math.max(1, target_line - context)
-          local end_line = math.min(#file_lines, target_line + context)
-          local out = {}
-          for i = start_line, end_line do
-            local prefix = (i == target_line) and '> ' or '  '
-            out[#out + 1] = string.format('%s%4d %s', prefix, i, file_lines[i] or '')
-          end
-          return out
+          return preview_lines(selected and entry_map[selected[1]])
         end,
       }, picker_opts)
 
@@ -260,10 +261,11 @@ function M.search(opts)
     local ok_pickers, pickers = pcall(require, 'telescope.pickers')
     local ok_finders, finders = pcall(require, 'telescope.finders')
     local ok_conf, conf = pcall(require, 'telescope.config')
+    local ok_previews, previews = pcall(require, 'telescope.previewers')
     local ok_actions, tele_actions = pcall(require, 'telescope.actions')
     local ok_action_state, action_state = pcall(require, 'telescope.actions.state')
 
-    if ok_pickers and ok_finders and ok_conf and ok_actions and ok_action_state then
+    if ok_pickers and ok_finders and ok_conf and ok_previews and ok_actions and ok_action_state then
       pickers
         .new(vim.deepcopy(picker_opts), { -- (deepcopy prevents Telescope from mutating config.picker_opts)
           prompt_title = 'Unwind Call Trace',
@@ -280,7 +282,11 @@ function M.search(opts)
               }
             end,
           }),
-          previewer = conf.values.grep_previewer({}),
+          previewer = previews.new_buffer_previewer({
+            define_preview = function(self, entry)
+              vim.api.nvim_buf_set_lines(self.state.bufnr, 0, -1, false, preview_lines(entry.value))
+            end,
+          }),
           sorter = conf.values.generic_sorter({}),
           attach_mappings = function(prompt_bufnr, _map)
             tele_actions.select_default:replace(function()
@@ -316,6 +322,10 @@ function M.search(opts)
       _G.Snacks.picker(vim.tbl_deep_extend('force', {
         title = 'Unwind Call Trace',
         items = snacks_items,
+        preview = function(ctx)
+          ctx.preview:reset()
+          ctx.preview:set_lines(preview_lines(ctx.item.item))
+        end,
         confirm = function(picker, sel)
           picker:close()
           if sel and sel.item then
@@ -348,7 +358,9 @@ function M.search(opts)
         source = {
           items = mini_items,
           name = 'Unwind Call Trace',
-          preview = mini_pick.default_preview,
+          preview = function(buf, chosen)
+            vim.api.nvim_buf_set_lines(buf, 0, -1, false, preview_lines(chosen.item))
+          end,
           choose = function(chosen)
             if chosen and chosen.item then
               do_jump(chosen.item)

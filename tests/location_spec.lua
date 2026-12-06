@@ -34,7 +34,47 @@ do
   assert_eq(f.col, 4, 'fallback column (1-indexed)')
   assert_eq(f.origin, 'manual', 'fallback origin')
   assert_eq(f.method, nil, 'fallback method')
+  local with_slash = location.from_cursor({ bufnr = buf, root = vim.fn.getcwd() .. '/', mode = 'exact' })
+  assert_eq(with_slash.file, 'tests/fixtures/dummy.txt', 'a trailing slash preserves the relative path')
   pcall(vim.api.nvim_buf_delete, buf, { force = true })
+end
+
+print('--> [Location Spec] Ruby call capture keeps the header and omits the block body...')
+do
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_name(buf, vim.fn.getcwd() .. '/block.rb')
+  vim.bo[buf].filetype = 'ruby'
+  local header = '  items.each do |item|'
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { header, '    puts item', '  end' })
+
+  local ts = vim.treesitter
+  local get_parser, get_node = ts.get_parser, ts.get_node
+  if #vim.api.nvim_get_runtime_file('parser/ruby.*', false) == 0 then
+    -- Exercise the Ruby capture branch on test runners without a Ruby parser.
+    local block = { type = function() return 'do_block' end }
+    local call = {
+      type = function() return 'call' end,
+      range = function() return 0, 2, 2, 5 end,
+      field = function() return {} end,
+      iter_children = function()
+        return function(_, previous)
+          return not previous and block or nil
+        end
+      end,
+    }
+    ts.get_parser = function()
+      return { lang = function() return 'ruby' end, parse = function() end }
+    end
+    ts.get_node = function()
+      return { type = function() return 'identifier' end, parent = function() return call end }
+    end
+  end
+
+  local ok, frame = pcall(location.from_cursor, { bufnr = buf, row = 2, col = 6 })
+  ts.get_parser, ts.get_node = get_parser, get_node
+  assert_true(ok, frame)
+  assert_eq(frame.raw_line, 'block.rb:1:3 at items.each do |item|')
+  vim.api.nvim_buf_delete(buf, { force = true })
 end
 
 print('--> [Location Spec 2] Unnamed buffer rejected gracefully by :UnwindAdd...')

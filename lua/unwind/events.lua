@@ -35,10 +35,14 @@ end
 ---@param event string
 ---@param ... any
 function M.emit(event, ...)
-  if not listeners[event] then
+  local registered = listeners[event]
+  if not registered then
     return
   end
-  for _, callback in pairs(listeners[event]) do
+  local ids = vim.tbl_keys(registered)
+  table.sort(ids)
+  for _, id in ipairs(ids) do
+    local callback = listeners[event] and listeners[event][id]
     if type(callback) == 'function' then
       pcall(callback, ...)
     end
@@ -48,7 +52,6 @@ end
 --- Clear all listeners (for testing/reset)
 function M.clear_all()
   listeners = {}
-  next_listener_id = 0
 end
 
 return M

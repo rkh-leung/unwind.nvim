@@ -540,4 +540,26 @@ do
   unwind.clear()
 end
 
+print('--> [Buffer Edit] Undoing a filter redraw cannot duplicate the hidden occurrence...')
+do
+  vim.cmd.runtime('plugin/unwind.lua')
+  unwind.setup({ confirm_sync = false, filter_out_of_project = false })
+  local sess = assert(unwind.ingest(
+    'tests/fixtures/dummy.txt:1\nvendor/bundle/dependency.rb:1\ntests/fixtures/dummy.txt:2'
+  ))
+  vim.cmd.UnwindBuffer()
+  vim.cmd('let &undolevels = &undolevels')
+  local hidden = sess.raw_frames[2].uid
+  vim.cmd.UnwindToggleFilter()
+  vim.api.nvim_set_current_buf(buffer_mod.get())
+  assert_eq(vim.api.nvim_buf_line_count(0), 2, 'vendor frame hidden')
+  vim.cmd.undo()
+  assert_eq(vim.api.nvim_buf_line_count(0), 3, 'undo restored the pre-filter rows')
+  vim.cmd.write()
+  assert_eq(#sess.raw_frames, 3, 'sync preserved exactly three occurrences')
+  assert_eq(sess.raw_frames[2].uid, hidden, 'same hidden occurrence remains in the middle')
+  assert_true(not vim.bo.modified, 'staged buffer now matches the filtered projection')
+  unwind.clear()
+end
+
 print('All buffer_edit_spec tests PASSED successfully!')

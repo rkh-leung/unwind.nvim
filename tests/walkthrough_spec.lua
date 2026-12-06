@@ -13,7 +13,9 @@ vim.cmd.cd(vim.fn.fnameescape(root))
 vim.fn.writefile({ 'def process', '  settle', 'end' }, root .. '/payments.rb')
 vim.fn.writefile({ 'def middleware', 'end' }, root .. '/vendor/bundle/helper.rb')
 local source = sessions.create({
-  root = root, name = 'Payment investigation', filter_enabled = true,
+  root = root,
+  name = 'Payment investigation',
+  filter_enabled = true,
   frames = {
     { file = root .. '/payments.rb', line = 2, col = 4, note = 'private note' },
     { file = root .. '/vendor/bundle/helper.rb', line = 1 },
@@ -24,7 +26,9 @@ unwind.activate_session(source)
 assert(#source.frames == 2 and #source.raw_frames == 3)
 local original_notify = vim.notify
 local messages = {}
-vim.notify = function(msg) messages[#messages + 1] = msg end
+vim.notify = function(msg)
+  messages[#messages + 1] = msg
+end
 
 local function press(key)
   local map = vim.fn.maparg(key, 'n', false, true)
@@ -33,7 +37,11 @@ local function press(key)
 end
 
 local function inspect(command)
-  if command then vim.cmd(command) else press('i') end
+  if command then
+    vim.cmd(command)
+  else
+    press('i')
+  end
   assert(vim.bo.filetype == 'json')
   local lines = api.nvim_buf_get_lines(0, 0, -1, false)
   local filename = vim.fn.tempname()
@@ -47,7 +55,9 @@ local function start(select_all)
   vim.cmd('UnwindWalkthroughStart')
   local unapproved = inspect()
   assert(messages[#messages]:find('unapproved', 1, true))
-  if select_all then press('a') end
+  if select_all then
+    press('a')
+  end
   local before, lines = inspect('UnwindExport mcp')
   press('y')
   local path = assert(messages[#messages]:match('published at (.+)$'))
@@ -82,7 +92,8 @@ end
 local function propose(snapshot, steps)
   return { snapshot = snapshot, steps = steps }
 end
-local steps = { { id = 'frame-3', note = 'Inspect repeat frame-3' }, { id = 'frame-1', note = 'Check first occurrence' } }
+local steps =
+  { { id = 'frame-3', note = 'Inspect repeat frame-3' }, { id = 'frame-1', note = 'Check first occurrence' } }
 local proposal = propose(snap.snapshot, steps)
 local invalid = {
   propose(other.snapshot, steps),
@@ -104,8 +115,11 @@ local requests = {
   'bad json',
   '[]',
   '{"jsonrpc":"2.0","id":false,"method":"ping"}',
-  req(1, 'initialize', { protocolVersion = '2025-06-18', capabilities = empty,
-    clientInfo = { name = 'fixture', version = '1' } }),
+  req(
+    1,
+    'initialize',
+    { protocolVersion = '2025-06-18', capabilities = empty, clientInfo = { name = 'fixture', version = '1' } }
+  ),
   '{"jsonrpc":"2.0","method":"notifications/initialized"}',
   req(2, 'tools/list', empty),
   req(3, 'tools/call', 'invalid'),
@@ -122,11 +136,16 @@ end
 
 local function rpc(executable, path, lines, by_env)
   local args = { 'python3', base .. '/' .. executable }
-  if not by_env then args[#args + 1] = path end
-  local result = vim.system(args, {
-    stdin = table.concat(lines, '\n') .. '\n', text = true,
-    env = by_env and { UNWIND_EXCHANGE = path } or nil,
-  }):wait()
+  if not by_env then
+    args[#args + 1] = path
+  end
+  local result = vim
+    .system(args, {
+      stdin = table.concat(lines, '\n') .. '\n',
+      text = true,
+      env = by_env and { UNWIND_EXCHANGE = path } or nil,
+    })
+    :wait()
   assert(result.code == 0, result.stderr)
   return vim.tbl_map(vim.json.decode, vim.split(vim.trim(result.stdout), '\n'))
 end
@@ -168,6 +187,15 @@ assert(#vim.json.decode(paged[3].result.content[1].text).evidence == 0)
 for index = 4, #paged do
   assert(paged[index].result.isError and paged[index].result.content[1].text:find('^invalid_arguments:'))
 end
+local invalid_snapshot = directory .. '/snapshot.json'
+local snapshot_lines = vim.fn.readfile(invalid_snapshot)
+local malformed = table.concat(snapshot_lines, '\n'):gsub('"snapshot"%s*:%s*"[^"]*"', '"snapshot":"\\ud800"', 1)
+assert(malformed:find('\\ud800', 1, true))
+assert(vim.fn.writefile(vim.split(malformed, '\n'), invalid_snapshot) == 0)
+local bad_attachment = rpc(package, directory, { call(1, 'read_investigation', empty), req(2, 'ping', empty) })
+assert(bad_attachment[1].result.isError and bad_attachment[2].result)
+assert(vim.fn.writefile(snapshot_lines, invalid_snapshot) == 0)
+
 assert(vim.fn.filereadable(second .. '/draft.json') == 0)
 vim.cmd('UnwindWalkthroughOpen ' .. other.snapshot)
 assert(state.current() == source)
@@ -179,7 +207,10 @@ local function check_jumps()
   for index = 1, 2 do
     local selected, opened = unwind.jump_to_frame(index)
     assert(selected and opened)
-    assert(vim.uv.fs_realpath(api.nvim_buf_get_name(0)) == vim.uv.fs_realpath(vim.fs.joinpath(session.root, 'payments.rb')), api.nvim_buf_get_name(0))
+    assert(
+      vim.uv.fs_realpath(api.nvim_buf_get_name(0)) == vim.uv.fs_realpath(vim.fs.joinpath(session.root, 'payments.rb')),
+      api.nvim_buf_get_name(0)
+    )
     assert(vim.fn.line('.') == 2 and vim.fn.col('.') == 4)
   end
 end
@@ -211,10 +242,22 @@ assert(imported.origin == 'imported')
 assert(sessions.save_working(imported, 'Imported test', sessions.load(imported.root), imported.root))
 local reopened
 for _, saved in ipairs(sessions.load(imported.root)) do
-  if saved.id == imported.id then reopened = saved end
+  if saved.id == imported.id then
+    reopened = saved
+  end
 end
 assert(reopened and reopened.origin == 'imported')
 unwind.activate_session(reopened)
 assert(vim.iter(api.nvim_list_wins()):any(function(window)
   return vim.wo[window].winbar:find('Imported stack trace', 1, true)
 end))
+
+-- An inspection from a normal window is a split. It can become the only window.
+vim.cmd.UnwindWalkthrough()
+press('q')
+vim.cmd('UnwindExport mcp')
+local inspection = api.nvim_get_current_buf()
+assert(vim.bo[inspection].filetype == 'json')
+vim.cmd.only()
+press('q')
+assert(not api.nvim_buf_is_valid(inspection) and #api.nvim_tabpage_list_wins(0) == 1)

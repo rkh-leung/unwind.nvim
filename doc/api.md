@@ -6,7 +6,7 @@ Load the facade with `local unwind = require("unwind")`. The following inventory
 
 | Call | Behavior |
 | --- | --- |
-| `setup(opts?)` | Validate options, merge them into the current configuration, and install global Normal-mode mappings. An `ignore_patterns` list replaces the previous list. Use `keymaps = false` to remove Unwind's global mappings. |
+| `setup(opts?)` | Validate options, merge them into the current configuration, and install global Normal-mode mappings. An `ignore_patterns` list replaces the previous list. Use `keymaps = false` to remove Unwind's global mappings or `keymaps = true` to restore their defaults. |
 | `ingest(text, interactive?)` | Parse text and activate a session rooted at the current working directory. Reuse existing trace views. |
 | `ingest_clipboard(interactive?)` | Read the `+` register and activate the imported trace with a sidebar. |
 | `ingest_file(path, interactive?)` | Import a trace file and activate it with a sidebar. Source resolution uses the working directory. |
@@ -21,7 +21,9 @@ Load the facade with `local unwind = require("unwind")`. The following inventory
 | `compare_saved_traces()` | Prompt for two saved sessions in the current project and open an ordered comparison. |
 | `clear()` | Clear the active session and trace presentation. Saved sessions stay available through the menu. |
 
-The `ingest*` functions return the session on immediate success. With `interactive = true`, source review can be deferred and the immediate result can be `nil`. Use `session_activated` to observe activation. Invalid input or staged edits can also prevent an import. The `unwind()` dispatcher does not return the imported session.
+The `ingest*` functions return the session on immediate success. With `interactive = true`, source review can be deferred and the immediate result can be `nil`. Use `session_activated` to observe activation. Invalid input, staged edits, or a lifecycle callback that switches traces can also leave the import without a result. The `unwind()` dispatcher does not return the imported session.
+
+Import diagnostics use Neovim notifications. The summary counts retained frames before filtering and reports any byte or frame limit that truncated the input. The frame-limit check considers recognized frames on complete input lines within the byte limit.
 
 ## Views, navigation, and frame changes
 
@@ -29,11 +31,11 @@ The `ingest*` functions return the session on immediate success. With `interacti
 | --- | --- |
 | `open_sidebar()`, `toggle_sidebar()` | Show or toggle the current tab's sidebar for the active trace. |
 | `open_buffer()` | Show the shared trace buffer in the current window. Creates an empty session if needed. |
-| `jump_to_frame(index)` | Select a one-based visible frame. Returns two booleans for selection and whether source opened. Unavailable or stale source can leave the frame selected. |
-| `jump_to_file(index)` | Jump by one-based index in the current list of distinct files. Returns a boolean. |
+| `jump_to_frame(index)` | Select a visible frame by whole-number index. Indices outside the list clamp to the nearest end. Returns two booleans for selection and whether the jump reached the source location. An unavailable, stale, or out-of-range location can leave the frame selected. |
+| `jump_to_file(index)` | Select the primary frame of a distinct file by whole-number index, clamped to the list bounds. Returns whether a frame was selected. |
 | `next()`, `prev()`, `next_file()`, `prev_file()` | Cycle through visible frames or distinct files. |
 | `add_current_location(opts?)` | Capture the current source location. `opts.position` accepts `after_active`, `before_active`, or `end`. An explicit `opts.index` must be an integer from 1 through the committed frame count plus one, including hidden frames. Invalid indices leave the trace unchanged. |
-| `annotate(index_or_frame?, session?)` | Prompt for a one-line note. A visible index defaults to the active frame. A frame table identifies the frame directly. Submit an empty note to remove it. |
+| `annotate(index_or_frame?, session?)` | Prompt for a one-line note. Omit the index to use the target session's active frame. A frame table identifies a committed occurrence in that session. Submit an empty note to remove it. The prompt is discarded if the active session changes before submission. |
 | `move_frame_in_session(session, from, to)`, `delete_frame_from_session(session, index)` | Move or remove a committed frame using visible indices. |
 | `replace_frame_in_session(session, index)`, `replace_location(index?)` | Replace a visible frame with the source cursor location. The latter uses the active session and defaults to its active frame. |
 | `show_location(index?)` | Display the recorded location and checkout details for a visible frame or the active frame. |
@@ -48,32 +50,34 @@ Frame edits operate on committed rows. Resolve staged trace edits before an acti
 
 | Call | Behavior |
 | --- | --- |
-| `get_frames(opts?)` | Return normalized items for the active session or `opts.session`. Set `opts.all` to include hidden frames. Returns an empty list without a session. |
+| `get_frames(opts?)` | Return normalized items for the active session or `opts.session`. Set `opts.all` to include hidden frames. A saved filtered trace can be queried before activation. Returns an empty list without a session. |
 | `search(opts?)` | Search committed frames in the active session. Accepts `all`, `picker`, and `picker_opts`. Per-call picker options override the setup options. |
-| `quickfix()` | Populate and open Neovim's quickfix list for the current frame view. Honors `autoread` for outdated clean buffers and omits jump targets for buffers that stay outdated. |
+| `quickfix()` | Populate and open Neovim's quickfix list for the current frame view. Honors `autoread` for outdated clean buffers. Stale, unavailable, or out-of-range rows retain their display text without a jump target. |
 | `export(session?, opts?, interactive?)` | Open a Markdown buffer. Defaults to the active session. `opts.mode` is `full` or `compact`. `opts.scope` is `all` or `visible`. Full defaults to all committed frames and compact defaults to visible committed frames. `opts.fallback_context_lines` overrides the setup value. Returns the buffer number on immediate success, `-1` if no report buffer can be opened, or `nil` when deferred. Use `:UnwindExport mcp` for attachment inspection. |
 
-Each search item has `index`, `raw_index`, `uid`, `file`, `resolved_path`, `line`, `col`, `method`, `origin`, `note`, `available`, `display`, `frame`, and `session`. Some fields can be absent. `index` is the position in the returned list and `raw_index` identifies the committed position at collection time. `frame` and `session` are live references. Read them as data and use the editor APIs for mutations.
+Visible queries and exports build a temporary projection when a saved trace has been loaded without opening it. The saved trace is left available for normal activation.
+
+Each search item has `index`, `raw_index`, `uid`, `file`, `resolved_path`, `line`, `col`, `method`, `origin`, `note`, `available`, `display`, `frame`, and `session`. Some fields can be absent. `index` is the position in the returned list and `raw_index` identifies the committed position at collection time. The runtime `uid` follows an occurrence through reordering and sidebar sync. Explicit source replacement assigns a fresh UID. Read `frame` and `session` as data and use the editor APIs for mutations.
 
 ## Extensions and lifecycle
 
-- `register_picker(name, callback)`, `get_picker(name)`, and `unregister_picker(name)` manage a searchable picker backend. A picker callback receives `(items, actions, opts)`. Its `actions.jump(item)`, `actions.annotate(item)`, and `actions.delete(item)` re-resolve the item by identity and ignore it after a session switch. Jump requires the item to be currently visible.
+- `register_picker(name, callback)`, `get_picker(name)`, and `unregister_picker(name)` manage a searchable picker backend. A picker callback receives `(items, actions, opts)`. Its `actions.jump(item)`, `actions.annotate(item)`, and `actions.delete(item)` re-resolve the item by identity and ignore it after a session switch. Jump selects visible frames. For a hidden frame, it opens the reviewed source and preserves the sidebar selection.
 - `register_resolver(name, resolver)`, `register_ui_component(name, component)`, and `register_exporter(name, exporter)` store named extensions. Use `unregister_resolver(name)`, `unregister_ui_component(name)`, or `unregister_exporter(name)` to remove them. The resolver must expose `resolve(frame, root)`, the exporter must expose `export(session, opts)`, and the UI component must be a table. The built-in workflows use their own resolver, UI, and report pipelines. Consumers retrieve these registrations from `unwind.hooks.get_resolver`, `unwind.hooks.get_ui_component`, or `unwind.hooks.get_exporter` and invoke them directly.
 - `unwind.hooks.events` lists recognized events and `unwind.hooks.list()` lists registered names by category. `unwind.hooks.clear_all()` resets the extension registries, primarily for tests. Event subscriptions are managed separately.
-- `on_event(event, callback)` returns a listener ID. The callback receives a session table. `off_event(event, id)` removes that listener. Delivery is synchronous, and listener errors are caught. If a listener switches sessions after a commit, the original mutation is retained and its UI updates yield to the active session. Schedule follow-on editor actions with `vim.schedule()` when they need the initiating operation to finish first.
+- `on_event(event, callback)` returns a listener ID. The callback receives a session table. `off_event(event, id)` removes that listener. Delivery is synchronous and follows registration order. Listeners added during delivery start with the next emission. Removed listeners are skipped, and listener errors are caught. If a listener switches sessions after a commit, the original mutation is retained and its UI updates yield to the active session. Schedule follow-on editor actions with `vim.schedule()` when they need the initiating operation to finish first.
 
 | Event | When it fires |
 | --- | --- |
 | `session_created` | A new session object is created, including imports and opened walkthrough drafts. This can precede activation. |
 | `session_activated` | The session is set active through activation or text ingest. The initial frame jump follows the event. |
-| `session_changed` | A committed update emits it, including frame changes, filter changes, saved session metadata changes, and runtime revision updates. |
+| `session_changed` | Fires after the update commits and the visible frames, file groups, and active selection are consistent. An update to a saved session also completes its disk write before this event. Redraw and navigation can follow it. |
 | `session_deleted` | A saved session is removed successfully. |
 
 ## Parser worker
 
-`parse_async(text, callback?)` parses raw text in a headless Neovim worker and calls back with `(frames, err)`. Error delivery uses `nil, err`. The result contains parser frames and the worker uses parser defaults. The session ingest pipeline applies its own configuration, source review, and activation.
+`parse_async(text, callback?)` parses raw text in a headless worker launched with the current Neovim executable and calls back with `(frames, err)`. Error delivery uses `nil, err`. The result contains parser frames and the worker uses parser defaults. The session ingest pipeline applies its own configuration, source review, and activation.
 
-Save the returned process handle for `cancel_parse_async(handle?)`. Omit the handle to cancel the current worker. Starting a new nonempty parse replaces an in-flight worker. Empty input or a worker launch failure can return no handle, with the result still delivered through the callback.
+Save the returned process handle for `cancel_parse_async(handle?)`. Omit the handle to cancel the current worker. Starting a new nonempty parse replaces an in-flight worker. Cancelled and superseded workers do not call back. Empty input or a worker launch failure can return no handle, with the result still delivered through the callback. If the worker fails or its output cannot be decoded, Unwind tries the in-process parser.
 
 ## Facade helpers and compatibility
 

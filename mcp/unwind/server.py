@@ -63,6 +63,9 @@ def validate_attachment(data):
             or not isinstance(data["evidence"], list)):
         raise ValueError("Invalid attachment contract")
     required = {"id", "file", "line", "column", "origin"}
+    # JSON escape sequences can decode to unpaired surrogates in Python.
+    # Reject them at the input boundary before sizing or sending a UTF-8 page.
+    data["snapshot"].encode("utf-8")
     previous = 0
     for row in data["evidence"]:
         if (not isinstance(row, dict) or not required <= row.keys() <= required | {"method"}
@@ -78,6 +81,9 @@ def validate_attachment(data):
         if number <= previous:
             raise ValueError("Invalid attachment order")
         previous = number
+        row["file"].encode("utf-8")
+        if "method" in row:
+            row["method"].encode("utf-8")
     return data
 
 
@@ -165,7 +171,10 @@ def call(directory, name, args):
         raise ToolError("proposal_unavailable: exchange is closed or unwritable") from error
     finally:
         if temporary is not None:
-            temporary.unlink(missing_ok=True)
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError as error:
+                print(error, file=sys.stderr)
     return {"snapshot": attachment["snapshot"], "accepted": len(args["steps"])}
 
 

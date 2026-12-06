@@ -102,7 +102,7 @@ end
 ---@param path string
 ---@param cache? table<string, boolean>
 ---@return boolean
-function M.is_file(path, cache)
+function M.is_file(path, cache, observe)
   if not path or path == '' then
     return false
   end
@@ -113,6 +113,9 @@ function M.is_file(path, cache)
 
   local stat = (vim.uv or vim.loop).fs_stat(path)
   local exists = stat ~= nil and stat.type == 'file'
+  if observe then
+    observe(path, stat)
+  end
 
   if cache then
     cache[path] = exists

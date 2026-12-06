@@ -10,6 +10,8 @@ Two saved sessions can be selected for a read-only comparison. The report shows 
 
 Core editing, parsing, and persistence run in Neovim. Checkout provenance uses Git when available, and Ruby source enrichment can query the local Ruby executable. Integrations can request a separate Neovim parser worker. The optional walkthrough chat launches Codex CLI, and its metadata server uses Python over stdio. [Walkthrough MCP reference](mcp.md)
 
+The [maintenance order](upcoming-features.md#suggested-maintenance-order) tracks current implementation and release checks. The [architecture guide](ARCHITECTURE.md) owns the current contracts for source review and background publication.
+
 ---
 
 ## 1. High-Level Architecture & Persistence Model
@@ -35,12 +37,15 @@ unwind.nvim/
 ├── lua/unwind/
 │   ├── init.lua         # Public API facade and high-level orchestration
 │   ├── state.lua        # Multi-root session state tracking and lifecycle
+│   ├── frames.lua       # Occurrence identity and active selection
 │   ├── ingest.lua       # Ingestion from clipboard, text, files, and ranges
 │   ├── navigation.lua   # Buffer jumping, cursor positioning, and frame cycling
 │   ├── session_actions.lua # Frame mutations, filter reapplication, refresh
 │   ├── sessions.lua     # Session domain model and mutation rollback
 │   ├── persistence.lua  # Atomic JSON disk persistence layer with structural validation
 │   ├── revisions.lua   # Checkout telemetry and local source review
+│   ├── source.lua      # Shared reviewed source target
+│   ├── background.lua  # Request scheduling, ownership, and cancellation
 │   ├── method_anchor.lua # Same-file shift verification from Tree-sitter fingerprints
 │   ├── git.lua         # Current checkout SHA and branch lookup
 │   ├── compare.lua     # Saved snapshot comparison and report buffer
@@ -101,26 +106,26 @@ unwind.nvim/
                unwind.ingest*()
                         │
                         ▼
-               parser.parse(text)
+               parser.parse_for_import(text, opts)
          ├── Pattern Matchers (Raygun, Rust, Node, Python, Ruby, Generic)
          ├── Bounded frame retention (innermost frames for Python)
          └── parser.resolve_and_normalize_path(path)
                         │
                         ▼
-             collector.collect(frames)
+             sessions.prepare_create(...)  --> activate captured session
+                        │
+                        ▼
+             collector.collect(session.raw_frames)
          ├── Deduplicate unique files (preserving occurrence order)
          ├── Tag vendor / out-of-workspace library frames
          └── Group frames & determine primary fault line
                         │
                         ▼
-             sessions.prepare_create(...)  --> activate captured session
-                        │
-                        ▼
              unwind.jump_to_frame(1)
          ├── ui.ensure_source_window()
          ├── sidebar.ensure_source_window()
-         ├── check_file_availability() [disk authority]
-         ├── vim.cmd.edit(file)
+         ├── source.review(session, frame) [local path and verified location]
+         ├── open or reuse the source buffer
          ├── vim.api.nvim_win_set_cursor(...)
          ├── decorator.render(bufnr, line, depth, method, file)
          └── sidebar.set_active(session, 1)
@@ -137,15 +142,16 @@ The runtime entry point registers Ex commands and lazily delegates to the Lua fa
 `init.lua` orchestrates session management and navigation:
 ```lua
 raw_state = {
-  root = nil,               -- Pinned project root at ingestion time
-  sessions = {},            -- Loaded saved sessions for project root
-  sessions_loaded = false,  -- Lazy-load flag
-  active_session = nil,     -- Currently active session table
+  root = nil,               -- Last root recorded by the state module
+  sessions = {},            -- Selected cached list of saved sessions
+  sessions_loaded = false,  -- Whether a saved list has been selected
+  sessions_root = nil,      -- Root for the selected list
+  active_session = nil,     -- Currently active session, which owns its root
 }
 ```
 Key invariants & responsibilities:
-- **Disk as Sole Authority**: `check_file_availability()` checks filesystem presence directly (`fs_stat`). In-memory loaded buffers never mask deleted files, ensuring deleted files correctly display as red `N/A`.
-- **Fast Navigation Path**: During `jump_to_frame()`, cached `file_entry.canonical_resolved` is validated with a single `fs_stat` call instead of repeating multi-step path resolution heuristics.
+- **Shared Source Review**. `source.review()` checks the resolved target, local availability, and recorded fingerprints as needed. It can use an edited source buffer. Navigation, quickfix, previews, decorations, and exports use the review result.
+- **Background Publication**. `unwind.background` owns probes and cooperative work. Each operation applies its own [final publication checks](ARCHITECTURE.md#import-refresh-and-export-scheduling).
 - **Re-Resolution on Saved Session Activation**: Persisted sessions deliberately do not store runtime `resolved_path` or availability. When a saved session is activated, `ensure_frames_resolved` re-runs normalization on the original frame paths against the current project root and path mappings, guaranteeing reliable navigation across Neovim restarts.
 - **Synchronized Deletion**: When deleting a frame via `delete_frame_from_session()`, if the deleted frame was active, the nearest surviving frame is selected via `jump_to_frame()`, keeping the source buffer, cursor, extmark decorator, and sidebar strictly in sync. Non-active frame deletions preserve the active frame's identity.
 - **Window Isolation**: `ui.ensure_source_window()` and `sidebar.ensure_source_window()` guarantee navigation operates strictly in a normal source window, never in a floating window or the sidebar split.
@@ -155,7 +161,7 @@ Key invariants & responsibilities:
 - **Storage Scope**: Sessions are persisted per project root in `stdpath("state")/unwind/<sha256(root)>.json`.
 - **Stable Debugging Facts Only**: Persists session identity, timestamps, filter state, optional origin, session note, runtime SHA, and per-repository checkout baselines. Frames retain their recorded coordinates, method, origin, and optional annotation, checkout override, line and method fingerprints, and the first recorded location. Verified shifts appear as live previews and sync persists them together with any staged trace edits. Runtime buffer and window IDs, extmarks, availability, and active indices are rebuilt in memory.
 - **Transactional Persistence**: `save_working()`, `rename()`, `delete()`, and frame deletion perform in-memory rollback if disk write fails.
-- **Atomic File Writes and Conflicts**. Validates the snapshot before saving, checks for concurrent changes under a project lock, and atomically replaces the file. The [architecture guide](ARCHITECTURE.md) describes recovery across writers and legacy state.
+- **Atomic File Writes and Conflicts**. Validates the snapshot before saving, checks for concurrent changes under a project lock, and atomically replaces the file. Use **Reload saved sessions** in `:UnwindMenu` after a conflict. The [architecture guide](ARCHITECTURE.md#session-data-and-persistence) explains recovery and legacy state.
 
 ### 2.4 Call-Trace Sidebar (`lua/unwind/sidebar.lua`)
 - **Persistent Pane**: Renders active call frames in trace order inside a reusable right vertical split (`unwind://sidebar`).
@@ -168,7 +174,7 @@ Key invariants & responsibilities:
 Processes text line-by-line across Raygun/.NET, Java, Rust, Node.js/V8, Python, Ruby, and generic formats. Python tracebacks invert frames per traceback block so innermost crash frames appear first. Container path prefixes (`/app/`, `/var/task/`, `C:\workspace\`) are normalized to local workspace paths.
 - **Deferred Path Resolution**: Syntactic parsing collects raw candidates first, bounded by `max_frames` and ring buffer pruning, before resolving paths against the filesystem only for the retained frames.
 - **Generic Matcher Space Handling**: Prioritizes delimiter-anchored candidates so log lines such as `[ERROR] /Users/Jane Doe/project/main.go:50:10` capture the complete path without premature whitespace truncation.
-- **Safe Quickfix Export**: Exports resolved canonical paths with `valid = 0` and `[N/A]` labeling for missing frames.
+- **Quickfix Targets**. Navigation builds entries from reviewed source targets. Missing and stale rows retain their display details without a jump target.
 
 ### 2.6 Extmarks & Floating Menu (`lua/unwind/decorator.lua` & `lua/unwind/ui.lua`)
 - Injects non-invasive `virt_lines` telemetry above fault lines using `unwind_diagnostics` namespace.

@@ -11,9 +11,9 @@ This inventory covers all 33 Ex commands registered in [plugin/unwind.lua](../pl
 | `:[range]UnwindSelection` | Import the full lines of an Ex range. An invocation without a range uses the stored visual selection in the current buffer. | Keep for logs and stack traces already open in Neovim. |
 | `:UnwindFile {file}` | Import trace text from a file, with filename completion. | Explicit spelling of `:Unwind {file}`. Keep for scripts, existing examples, and readable command invocation. Both forms use the same importer. |
 | `:UnwindInput` | Open the interactive paste buffer and ingest the text on submission. | Compatibility spelling of bare `:Unwind`. Prefer bare `:Unwind` in new introductory examples. |
-| `:UnwindMenu` | Toggle the session manager for creating, opening, naming, annotating, and deleting sessions. | Default `<leader>w` workflow. Also provides clipboard import and saved trace comparison shortcuts. Keep. |
+| `:UnwindMenu` | Toggle the session manager for creating, opening, naming, annotating, reloading, and deleting sessions. | Default `<leader>w` workflow. Use **Reload saved sessions** after a save conflict. Also provides clipboard import and saved trace comparison shortcuts. Keep. |
 | `:UnwindCompare` | Select and compare two committed saved traces from the current project. | Keep for direct use. The menu calls the same comparator. |
-| `:UnwindClear` | End the active investigation and clear its presentation after staged edits are resolved. | Keep as the explicit way to leave an investigation. Saved files remain available in their project. |
+| `:UnwindClear` | End the active investigation and cancel pending import, refresh, export, and comparison selection after staged edits are resolved. | Keep as the explicit way to leave an investigation. Saved files remain available in their project. |
 
 ## Recording, editing, and reviewing frames
 
@@ -40,8 +40,8 @@ This inventory covers all 33 Ex commands registered in [plugin/unwind.lua](../pl
 | `:UnwindPrev` | Cycle to the previous visible frame and attempt its source jump. | Keep. Default mapping is `[u`. |
 | `:UnwindNextFile` | Cycle to the first visible frame in the next distinct file. | Keep for file-level navigation. Default mapping is `]f`. |
 | `:UnwindPrevFile` | Cycle to the first visible frame in the previous distinct file. | Keep for file-level navigation. Default mapping is `[f`. |
-| `:UnwindSearch` | Open the configured interactive frame picker. | Canonical search command. The sidebar also exposes it through `/` and `<leader>f`. |
-| `:UnwindFind` | Dispatch to the same picker as `:UnwindSearch`. | Compatibility alias. Keep for existing mappings and use `:UnwindSearch` in examples. |
+| `:UnwindSearch[!]` | Open the configured interactive frame picker. With `!`, include hidden frames. | Canonical search command. The sidebar also exposes it through `/` and `<leader>f`. |
+| `:UnwindFind[!]` | Dispatch to the same picker as `:UnwindSearch[!]`. | Compatibility alias. Keep for existing mappings and use `:UnwindSearch` in examples. |
 | `:UnwindQuickfix` | Populate Neovim's quickfix list from the visible trace for native jumps. | Keep for built-in `:cnext` and `:cprev` navigation. The picker serves interactive selection. |
 
 ## Reports and walkthroughs

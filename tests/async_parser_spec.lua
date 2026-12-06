@@ -50,7 +50,10 @@ assert_eq(result_frames[1].file, 'test_async.py')
 
 print('--> [Async Parser Spec 3] Cancel helper aborts active job...')
 -- Launch a parse job and cancel it immediately
-local handle = async_parser.parse_async(trace, function() end)
+local cancelled_callback = false
+local handle = async_parser.parse_async(trace, function()
+  cancelled_callback = true
+end)
 
 assert_true(handle ~= nil, 'Handle must be returned from parse_async')
 local cancelled = async_parser.cancel(handle)
@@ -59,6 +62,22 @@ assert_true(cancelled, 'Job must report as cancelled')
 -- Also test M.cancel() with no argument returns false when no job active
 local cancel_empty = async_parser.cancel()
 assert_true(not cancel_empty, 'M.cancel() when no active job must return false')
+
+print('--> A replacement worker delivers complete output and suppresses the superseded callback')
+local superseded = false
+local previous = assert(async_parser.parse_async(trace, function()
+  superseded = true
+end))
+local large_result
+assert(async_parser.parse_async(string.rep('large.lua:1 in worker\n', 1000), function(frames)
+  large_result = frames
+end))
+assert(not async_parser.cancel(previous), 'an old handle should not cancel the replacement')
+assert(vim.wait(5000, function()
+  return large_result ~= nil
+end))
+assert_eq(#large_result, 1000)
+assert(not superseded and not cancelled_callback)
 
 print('--> Worker runs from an installation path with spaces')
 local environment = require('tests.helpers.environment')

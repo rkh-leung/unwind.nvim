@@ -4,6 +4,10 @@ All notable changes to `unwind.nvim` are documented in this file.
 
 ## [Unreleased]
 
+- Preserve existing global mappings during setup and restore individual defaults with `true`. Validate configuration limits and round excerpt lengths down to whole lines.
+- Respect session switches made by lifecycle listeners during import and walkthrough opening. Support interactive exports of explicitly supplied inactive sessions.
+- Drain parser worker output before delivering results, suppress cancelled callbacks, and return a retryable save error if the state directory cannot be created.
+- Report malformed UTF-8 attachment metadata as an MCP tool error and keep the stdio server available.
 - Reject invalid saved coordinates and stale concurrent saves. Recover older zero coordinates and duplicate session names or IDs when loading.
 - Keep picker actions tied to the selected frame after reorders. Recheck source when building quickfix and preserve independent same-line method blocks in full exports.
 - Keep comparisons responsive during long alignments, show both sessions' recorded runtime and primary checkout, and cancel pending work when the report closes.

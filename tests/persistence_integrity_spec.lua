@@ -49,6 +49,17 @@ assert(vim.deep_equal(original, vim.fn.readfile(persistence.storage_path(root), 
 assert(not persistence.save(root, { active, active }))
 assert(#sessions.load(root) == 1)
 
+local mkdir_fn = vim.fn.mkdir
+vim.fn.mkdir = function()
+  error('simulated state directory failure')
+end
+local new = sessions.create({ root = root })
+local returned, persisted, failure = pcall(sessions.save_working, new, 'Retryable', list, root)
+vim.fn.mkdir = mkdir_fn
+assert(returned and not persisted and failure:find('session directory', 1, true))
+assert(not new.saved and #list == 1)
+assert(vim.deep_equal(original, vim.fn.readfile(persistence.storage_path(root), 'b')))
+
 print('--> Reload and recover legacy sessions with zero coordinates and duplicate identities')
 local legacy = project('legacy_integrity_')
 local path, dir = persistence.storage_path(legacy)
@@ -96,9 +107,21 @@ local current = sessions.load(shared)
 assert(#current == 1 and current[1].name == 'Child')
 
 local lock = persistence.storage_path(shared) .. '.lock'
-assert(uv.fs_mkdir(lock, 448))
-assert(not sessions.save_working(candidate, 'Parent', current, shared))
-assert(uv.fs_rmdir(lock))
+-- Interleave the legacy writer's exclusive mkdir with the new writer's acquisition.
+local mkdir = uv.fs_mkdir
+local legacy_acquired = false
+uv.fs_mkdir = function(lock_path, mode)
+  if not legacy_acquired and (lock_path == lock or vim.startswith(lock_path, lock .. '.')) then
+    assert(mkdir(lock, 448))
+    legacy_acquired = true
+  end
+  return mkdir(lock_path, mode)
+end
+local ok, saved = pcall(sessions.save_working, candidate, 'Parent', current, shared)
+uv.fs_mkdir = mkdir
+assert(ok, saved)
+assert(legacy_acquired and not saved, 'new writer replaced an empty legacy lock')
+assert(uv.fs_rmdir(lock), 'new writer removed or populated the legacy lock')
 assert(not candidate.saved and #current == 1)
 assert(sessions.save_working(candidate, 'Parent', current, shared))
 assert(#sessions.load(shared) == 2)
@@ -107,6 +130,48 @@ local stale_copy = sessions.load(shared)[1]
 assert(sessions.set_note(current[1], 'Latest note', current))
 assert(not sessions.set_runtime_revision(stale_copy, string.rep('a', 40), current))
 assert(sessions.load(shared)[1].note == 'Latest note')
+
+print('--> A live writer holds the lock and a later save recovers it after the writer exits abruptly')
+local latest = sessions.load(shared)
+local filepath = persistence.storage_path(shared)
+local ready = shared .. '/lock-ready'
+local exit_now = shared .. '/lock-exit'
+assert(vim.fn.writefile({
+  'vim.opt.runtimepath:prepend(vim.fn.getcwd())',
+  "local sessions = require('unwind.sessions')",
+  'local root = assert(vim.env.UNWIND_TEST_SESSION_ROOT)',
+  'local filepath = sessions.storage_path(root)',
+  'local rename = vim.uv.fs_rename',
+  'vim.uv.fs_rename = function(from, to)',
+  '  if to == filepath then',
+  "    assert(vim.fn.writefile({}, root .. '/lock-ready') == 0)",
+  "    assert(vim.wait(5000, function() return vim.fn.filereadable(root .. '/lock-exit') == 1 end))",
+  '    os.exit(71)',
+  '  end',
+  '  return rename(from, to)',
+  'end',
+  "sessions.save_working(sessions.create({root = root}), 'Interrupted', sessions.load(root), root)",
+  "error('Expected to exit while holding the lock')",
+}, script) == 0)
+local interrupted = vim.system({ vim.v.progpath, '--headless', '-u', 'NONE', '-i', 'NONE', '-l', script }, {
+  env = { UNWIND_TEST_SESSION_ROOT = shared },
+  text = true,
+  timeout = 10000,
+})
+assert(vim.wait(5000, function()
+  return vim.fn.filereadable(ready) == 1
+end))
+local retry = sessions.create({ root = shared })
+assert(not sessions.save_working(retry, 'Recovered', latest, shared))
+assert(not retry.saved and #latest == 2)
+assert(vim.fn.writefile({}, exit_now) == 0)
+local result = interrupted:wait()
+assert(result.code == 71, result.stderr)
+assert(vim.fn.isdirectory(filepath .. '.lock') == 1)
+assert(sessions.save_working(retry, 'Recovered', latest, shared))
+local after_recovery = sessions.load(shared)
+assert(#after_recovery == 3 and after_recovery[3].name == 'Recovered')
+assert(vim.fn.isdirectory(filepath .. '.lock') == 0)
 
 unwind.clear()
 state.reset()

@@ -17,23 +17,31 @@ if not worker_path or worker_path == '' then
   end
 end
 
-local last_handle = nil
+local last_job
 
 --- Cancel any in-flight async parse job.
 ---@param handle? userdata Optional specific job handle to cancel. If omitted, cancels the last in-flight job.
 ---@return boolean true if a job was killed, false otherwise
 function M.cancel(handle)
-  local target = handle or last_handle
-  if target and not target:is_closing() then
-    pcall(function()
-      target:kill('sigterm')
-    end)
-    if target == last_handle then
-      last_handle = nil
-    end
-    return true
+  local job = last_job
+  if not job or (handle and handle ~= job.handle) then
+    return false
   end
-  return false
+  job.cancelled = true
+  last_job = nil
+  if not job.handle:is_closing() then
+    pcall(job.handle.kill, job.handle, 'sigterm')
+  end
+  return true
+end
+
+local function fallback(text, cb, worker_error)
+  local ok, frames = pcall(require('unwind.parser').parse, text)
+  if ok then
+    cb(frames)
+  else
+    cb(nil, worker_error or tostring(frames))
+  end
 end
 
 --- Parse raw stacktrace text asynchronously using background job
@@ -48,11 +56,7 @@ function M.parse_async(text, cb)
     return nil
   end
 
-  -- Cancel any previous background parse so we don't accumulate zombies
-  if last_handle and not last_handle:is_closing() then
-    last_handle:kill('sigterm')
-    last_handle = nil
-  end
+  M.cancel()
 
   local rtp_entry = vim.fs.dirname(vim.fs.dirname(vim.fs.dirname(worker_path)))
 
@@ -63,9 +67,48 @@ function M.parse_async(text, cb)
   local stderr = uv.new_pipe(false)
   local stdin = uv.new_pipe(false)
 
-  -- Spawn a persistent-process worker that runs parser_worker.lua located via runtime lookup.
-  local handle
-  handle = uv.spawn('nvim', {
+  local job = {}
+  local open_outputs = 2
+  local exit_code, exit_signal, read_error
+  local function complete()
+    if open_outputs ~= 0 or exit_code == nil then
+      return
+    end
+    vim.schedule(function()
+      if last_job == job then
+        last_job = nil
+      end
+      if job.cancelled or exit_signal == 15 or exit_signal == 9 then
+        return
+      end
+      if exit_code ~= 0 or read_error then
+        local err = table.concat(stderr_chunks)
+        fallback(text, cb, read_error or (err ~= '' and err or ('Worker exited with code ' .. exit_code)))
+        return
+      end
+      local ok, frames = pcall(vim.json.decode, table.concat(stdout_chunks))
+      if ok and type(frames) == 'table' then
+        cb(frames)
+      else
+        fallback(text, cb, 'Failed to decode parser output: ' .. tostring(frames))
+      end
+    end)
+  end
+
+  local function drain(pipe, chunks)
+    pipe:read_start(function(err, data)
+      if data then
+        chunks[#chunks + 1] = data
+      else
+        read_error = read_error or err
+        pipe:close()
+        open_outputs = open_outputs - 1
+        complete()
+      end
+    end)
+  end
+
+  job.handle = uv.spawn(vim.v.progpath, {
     args = {
       '--headless',
       '-u',
@@ -79,100 +122,33 @@ function M.parse_async(text, cb)
     },
     stdio = { stdin, stdout, stderr },
   }, function(code, signal)
-    if stdout then
-      stdout:close()
-    end
-    if stderr then
-      stderr:close()
-    end
-    if handle and not handle:is_closing() then
-      handle:close()
-    end
-    if handle == last_handle then
-      last_handle = nil
-    end
-
-    if signal == 15 or signal == 9 then
-      -- Cancelled explicitly
-      return
-    end
-
-    local out_str = table.concat(stdout_chunks, '')
-    local err_str = table.concat(stderr_chunks, '')
-
-    vim.schedule(function()
-      if code ~= 0 then
-        -- Fallback to in-process synchronous parse on failure
-        local fallback_parser = require('unwind.parser')
-        local ok, frames = pcall(fallback_parser.parse, text)
-        if ok and frames then
-          cb(frames)
-        else
-          cb(nil, err_str ~= '' and err_str or ('Worker exited with code ' .. tostring(code)))
-        end
-        return
-      end
-
-      local ok, frames = pcall(vim.json.decode, out_str)
-      if ok and type(frames) == 'table' then
-        cb(frames)
-      else
-        local fallback_parser = require('unwind.parser')
-        local f_ok, f_frames = pcall(fallback_parser.parse, text)
-        if f_ok and f_frames then
-          cb(f_frames)
-        else
-          cb(nil, 'Failed to decode parser output: ' .. tostring(frames))
-        end
-      end
-    end)
+    job.handle:close()
+    exit_code, exit_signal = code, signal
+    complete()
   end)
 
-  if not handle then
-    if stdout then
-      stdout:close()
-    end
-    if stderr then
-      stderr:close()
-    end
-    if stdin then
-      stdin:close()
-    end
-    last_handle = nil
-    -- Fallback to in-process synchronous parsing
-    local fallback_parser = require('unwind.parser')
-    local ok, frames = pcall(fallback_parser.parse, text)
+  if not job.handle then
+    stdout:close()
+    stderr:close()
+    stdin:close()
     vim.schedule(function()
-      if ok then
-        cb(frames)
-      else
-        cb(nil, tostring(frames))
-      end
+      fallback(text, cb)
     end)
     return nil
   end
 
-  last_handle = handle
+  last_job = job
+  drain(stdout, stdout_chunks)
+  drain(stderr, stderr_chunks)
 
-  uv.read_start(stdout, function(err, data)
-    assert(not err, err)
-    if data then
-      table.insert(stdout_chunks, data)
-    end
-  end)
-
-  uv.read_start(stderr, function(err, data)
-    assert(not err, err)
-    if data then
-      table.insert(stderr_chunks, data)
-    end
-  end)
-
-  stdin:write(text, function()
+  local wrote = stdin:write(text, function()
     stdin:close()
   end)
+  if not wrote then
+    stdin:close()
+  end
 
-  return handle
+  return job.handle
 end
 
 return M

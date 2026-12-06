@@ -74,4 +74,22 @@ assert_eq(calls, 1, 'Listener must not be invoked after off_event')
 local unknown_ev_ok, _ = pcall(hooks.on_event, 'nonexistent_event', function() end)
 assert_true(not unknown_ev_ok, 'Subscribing to unknown event must fail')
 
+local order = {}
+local skipped
+local first = hooks.on_event('session_created', function()
+  order[#order + 1] = 'first'
+  hooks.off_event('session_created', skipped)
+  hooks.on_event('session_created', function()
+    order[#order + 1] = 'late'
+  end)
+end)
+skipped = hooks.on_event('session_created', function()
+  order[#order + 1] = 'removed'
+end)
+events.emit('session_created', {})
+assert_eq(table.concat(order, ','), 'first')
+hooks.off_event('session_created', first)
+events.emit('session_created', {})
+assert_eq(table.concat(order, ','), 'first,late')
+
 print('All hooks spec tests PASSED successfully!')

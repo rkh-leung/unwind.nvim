@@ -22,40 +22,15 @@ With other plugin managers, put the plugin on the runtime path and call `require
 
 ## Quick demo: Walk through Unwind itself
 
-With Unwind installed, run this from the `unwind.nvim` checkout. It builds a six-frame trace from the `:UnwindClipboard` source and opens it in Neovim.
+With Unwind installed, open the runtime capture from the `unwind.nvim` checkout.
 
 ```sh
-unwind_trace=$(mktemp)
-frame() {
-  awk -v anchor="$2" -v name="$3" '
-    index($0, anchor) == 1 { printf "    at %s (%s:%d:1)\n", name, FILENAME, FNR; exit }
-  ' "$1"
-}
-{
-  frame plugin/unwind.lua "vim.api.nvim_create_user_command('UnwindClipboard'" UnwindClipboard
-  frame lua/unwind/init.lua 'function M.ingest_clipboard(' ingest_clipboard
-  frame lua/unwind/ingest.lua 'function M.from_clipboard(' from_clipboard
-  frame lua/unwind/parser.lua 'function M.parse(' parse
-  frame lua/unwind/init.lua 'function M.activate_session(' activate_session
-  frame lua/unwind/navigation.lua 'function M.jump_to_frame(' jump_to_frame
-} > "$unwind_trace"
-UNWIND_DEMO_TRACE="$unwind_trace" nvim -c 'UnwindFile $UNWIND_DEMO_TRACE'
+nvim -c 'UnwindFile doc/unwind_call_trace.txt'
 ```
 
-The right-hand sidebar shows the imported frames in walkthrough order. Line numbers follow your checkout, and the default-width sidebar shortens longer names.
+Neovim opens the `:UnwindClipboard` command definition on the left. Press `]u` to follow clipboard import through `from_clipboard`, `parse_for_import`, session activation, and the first source jump. Press `[u` to go back, or focus the sidebar and press Enter on any row. Press `a` on a sidebar row to add a note and `s` to save the session. The [capture](doc/unwind_call_trace.txt) explains how the rows were collected and labels the later workflows, including sync, persistence, and walkthrough approval.
 
-```text
-  1 UnwindClipboard  unwind.lua:10
-  2 ingest_clipboard  init.lua:400
-  3 from_clipboard  ingest.lua:80
-  4 parse  parser.lua:616
-  5 activate_session  init.lua:270
-  6 jump_to_fram  navigation.lua:53
-```
-
-Neovim opens the command definition on the left. Press `]u` to follow the handler into the clipboard reader, which reads the `+` register and calls the parser. The next steps show how Unwind activates the parsed session and jumps to its first frame. Press `[u` to go back, or focus the sidebar and press Enter on any row. Press `a` on a sidebar row to add a note and `s` to save the session.
-
-To try the Codex walkthrough with the same trace, run `:UnwindWalkthrough` and press `i` to inspect the selected frames. Back in the chat, press `e` and ask for a draft explaining how clipboard import reaches the first source jump. Return to Normal mode and press `y` to approve and send. Press `o` when the draft is ready to open it as an editable trace with notes.
+To try the Codex walkthrough, run `:UnwindWalkthrough` and select the clipboard import frames. Press `i` to inspect the attachment. Back in the chat, press `e` and ask for a draft explaining how clipboard import reaches the first source jump. Return to Normal mode and press `y` to approve and send. Press `o` when the draft is ready to open it as an editable trace with notes.
 
 ## Start a session
 
@@ -67,6 +42,8 @@ Open Neovim in the checkout you want to debug. A new import or manual investigat
 - **From source.** Run `:UnwindAdd` in a file to record your location. With no active session, it also creates an untitled session. To open an empty session first, press `<leader>w` and select **New debugging session**.
 
 Larger imports review sources in the background before opening the trace. Keep the originating window and buffer current until the review finishes.
+
+An import reports how many frames it retained, including frames hidden by the sidebar filter. It warns when the byte limit cuts the input or the frame limit drops a recognized frame. If the byte limit cuts a line in the middle, Unwind skips that line. If both limits apply, the summary names both. Reaching the frame limit exactly, with only non-frame text left, does not produce a warning.
 
 The parser recognizes Raygun/.NET, Java, Rust backtraces and compiler diagnostics, Node.js/V8, Python, Ruby, and common `file:line[:column]` text. For manual locations, Unwind uses the enclosing function or method when an applicable Tree-sitter parser is available and falls back to the cursor location. It has language-specific adapters for Lua, Python, JavaScript, TypeScript, Rust, Go, C, C++, and Ruby.
 
@@ -118,7 +95,9 @@ Open the session manager with `<leader>w` or `:UnwindMenu`. It lists actions to 
 
 The sidebar labels sessions **Imported stack trace** or **Generated code walkthrough** when their origin is known. The label travels with the saved session. Untitled sessions live in memory. Saved sessions are stored as JSON under `stdpath("state")/unwind/`, keyed by project root. Changes to saved sessions, including synced frame edits and notes, persist across restarts. `:UnwindClear` clears the active session and its source decorations. Saved sessions remain available in the menu.
 
-Each project has one session file. If another Neovim instance changes that file after you open the session list, Unwind rejects the stale write and keeps your in-memory edits. Preserve any unsaved work you need, then reopen Neovim to load the current saved sessions. Older stores with zero line or column coordinates reopen at coordinate 1. Duplicate legacy names and IDs receive unique suffixes so both entries remain available. The next successful save writes the repaired values.
+Each project has one session file. If another Neovim instance changes it, Unwind rejects a stale write. Choose **Reload saved sessions** in `:UnwindMenu`, then retry the action. Reload opens the latest version of the active saved trace if it still exists. If you have staged sidebar edits, you can keep them in an unsaved copy or cancel the reload. Sync and save the copy under a new name to keep it. A trace deleted on disk also stays open as an unsaved copy.
+
+Older stores with zero line or column coordinates reopen at coordinate 1. Duplicate legacy names and IDs receive unique suffixes so both entries remain available. The next successful save writes the repaired values.
 
 ### Compare two saved traces
 
@@ -146,7 +125,7 @@ Use `:UnwindToggleFilter` to hide or show vendor and out-of-workspace frames. If
 
 ## Search and export
 
-- **Search.** Run `:UnwindSearch`, then select a frame. `:UnwindFind` is a compatibility alias. In `auto` mode, Unwind tries fzf-lua, Telescope, Snacks, and mini.pick in that order, with `vim.ui.select` as the fallback. Select `picker = "select"` to use the built-in fallback directly. With fzf-lua, `Ctrl-a` annotates a selection and `Ctrl-d` removes it from the session.
+- **Search.** Run `:UnwindSearch` for visible frames or `:UnwindSearch!` to include hidden frames. Selecting a hidden frame opens its source while preserving the sidebar filter and selection. `:UnwindFind[!]` is a compatibility alias. In `auto` mode, Unwind tries fzf-lua, Telescope, Snacks, and mini.pick in that order, with `vim.ui.select` as the fallback. Select `picker = "select"` to use the built-in fallback directly. With fzf-lua, `Ctrl-a` annotates a selection and `Ctrl-d` removes it from the session.
 - **Quickfix.** Run `:UnwindQuickfix` to populate and open the quickfix list for the current frame view. Use `:cnext` and `:cprev` to navigate it. Quickfix rechecks captured source fingerprints when it builds the list. It honors `autoread` for unmodified buffers that changed on disk and preserves unsaved edits. If a buffer stays outdated, its entry is marked `[STALE]` and has no jump target. Reload the source and run `:UnwindQuickfix` again to rebuild the entry.
 - **Markdown.** Run `:UnwindExport`, `:UnwindExport full`, or press `E` in the sidebar to export all committed frames in order, including vendor frames hidden in the sidebar and manual steps. In rendered Markdown, frames and their source blocks link to each other. Missing source and recorded lines outside the current file get inline warnings. Exports prefer loaded buffers, including unsaved source changes. Large reports build in slices while you keep the originating window and buffer current. Sync staged trace edits first to include them, then write the export with a command such as `:write /tmp/investigation.md`.
 - **Compact signatures.** Run `:UnwindExport compact` for a deduplicated file index, one row per visible frame, inline failure reasons, and one copy of each declaration. It applies the sidebar filter and preserves annotations and manual frame markers. Signature extraction uses Tree-sitter. Use `:UnwindExport compact all` to include hidden frames, or `:UnwindExport visible` (equivalent to `:UnwindExport full visible`) to limit a full report to the sidebar view.
@@ -155,7 +134,7 @@ To add investigation context, open `:UnwindMenu` and choose **Edit session note*
 
 ### Codex walkthrough
 
-Open a trace and run `:UnwindWalkthrough`. The chat belongs to that session and initially selects its visible committed frames. The selector lists hidden and repeated occurrences individually. Press Space on a row or visual range to toggle it, `a` to select all, `x` to clear, or `R` to restore the visible selection from the capture. Sync staged trace edits, then press `r` in chat to recapture the committed trace. Chats show when they still use an earlier capture.
+Open a trace and run `:UnwindWalkthrough`. The chat belongs to that session and initially selects its visible committed frames. The selector lists hidden and repeated occurrences individually. Press Space on a row or visual range to toggle it, `a` to select all, `x` to clear, or `R` to restore the visible selection from the capture. The selector flags changes to committed evidence or sidebar visibility and keeps the captured selection until you edit or recapture it. Press `r` to recapture the committed trace and seed the selection from the current sidebar. Sync staged trace edits first to include them in a recapture.
 
 Press `i` to inspect the exact attachment JSON and use `:write {file}` to save it. `:UnwindExport mcp` inspects the current selector's attachment or the sole match for the active trace. The attachment contains ordered frame IDs, display paths, one-based lines and byte columns, optional methods, and frame origins. Distinct external files get separate redacted labels. Source excerpts, raw telemetry, checkout details, and trace notes are outside the attachment. Anything you write in the request or explicitly include as draft context goes into the prompt.
 
@@ -209,7 +188,7 @@ See the [command audit](doc/command-audit.md) for each command's role, overlap, 
 | `:UnwindBuffer` | | Show the trace in the current window. |
 | `:UnwindNext` / `:UnwindPrev` | `]u` / `[u` | Cycle through frames. |
 | `:UnwindNextFile` / `:UnwindPrevFile` | `]f` / `[f` | Cycle through distinct files. |
-| `:UnwindSearch` / `:UnwindFind` | | Search for a frame. |
+| `:UnwindSearch[!]` / `:UnwindFind[!]` | | Search visible frames, or include hidden frames with `!`. |
 | `:UnwindAnnotate` | | Add or edit a note for the active frame. |
 | `:UnwindRefresh` | | Recheck file availability and Git checkout information while preserving staged edits. |
 | `:UnwindToggleFilter` | | Toggle vendor and external frame filtering. |
@@ -236,14 +215,14 @@ Pass any of these options to `require("unwind").setup({ ... })`.
 | `filter_out_of_project` | `false` | Start imported sessions with vendor and external frames hidden. |
 | `path_mappings` | `{}` | Map remote path prefixes to absolute or project-relative local paths. |
 | `ignore_patterns` | `{ "shared/bundle/", "vendor/bundle/", "/gems/", "node_modules/", "^/usr/" }` | Paths to classify as vendor frames. Accepts literal substrings and Lua patterns. |
-| `max_input_bytes` | `2 * 1024 * 1024` | Limit command ingestion to 2 MiB by default. |
-| `max_frames` | `1000` | Limit retained parsed frames. The configured value can be at most `20000`. |
+| `max_input_bytes` | `2 * 1024 * 1024` | Limit the bytes considered during import. Minimum `1`. |
+| `max_frames` | `1000` | Limit retained parsed frames. Range `1` to `20000`. |
 | `add_position` | `"after_active"` | Default for `:UnwindAdd`. Also accepts `"before_active"` and `"end"`. |
 | `confirm_sync` | `true` | Show a summary and confirmation before syncing staged rows. |
 | `picker` | `"auto"` | Use `"fzf-lua"`, `"telescope"`, `"snacks"`, `"mini.pick"`, `"select"`, a registered name, or a Lua function. |
 | `picker_opts` | `{}` | Options passed to the selected picker integration. The built-in `vim.ui.select` fallback uses its own defaults. |
-| `export.fallback_context_lines` | `10` | Total lines in the fallback excerpt around the frame. |
-| `keymaps` | See below | Configure global normal-mode mappings. Set to `false` to disable them. |
+| `export.fallback_context_lines` | `10` | Total lines in the fallback excerpt around the frame. Minimum `0`. |
+| `keymaps` | See below | Configure global normal-mode mappings. Set to `false` to disable them or `true` to restore the defaults. |
 | `force_keymaps` | `false` | Allow Unwind's global mappings to override existing mappings. |
 
 ```lua
@@ -259,7 +238,7 @@ require("unwind").setup({
 })
 ```
 
-To disable an individual global mapping, set its value to `false`. The sidebar's buffer-local shortcuts remain available with `keymaps = false`.
+Numeric counts must be finite and are rounded down when used. Set an individual global mapping to `false` to disable it or `true` to restore its default. The sidebar's buffer-local shortcuts remain available with `keymaps = false`.
 
 ## Lua integrations
 
@@ -305,6 +284,6 @@ end)
 
 Starting a new worker cancels the previous job. The worker uses `nvim` from `PATH` and can fall back to parsing in-process.
 
-Use `on_event(event, callback)` for `session_created`, `session_activated`, `session_changed`, and `session_deleted`. The callback receives the session. `session_changed` includes successful filter changes and saved trace edits. Pass the returned listener ID to `off_event(event, id)` to unsubscribe. The `unwind.hooks` module also provides named resolver, UI component, and exporter registries for integrations that retrieve and invoke their own extensions.
+Use `on_event(event, callback)` for `session_created`, `session_activated`, `session_changed`, and `session_deleted`. The callback receives the session. `session_changed` fires after a successful mutation and any required disk write. The visible frames, file groups, and active selection are ready when listeners run. Editor redraw and source navigation can follow the callback. Pass the returned listener ID to `off_event(event, id)` to unsubscribe. The `unwind.hooks` module also provides named resolver, UI component, and exporter registries for integrations that retrieve and invoke their own extensions.
 
 See the [Lua API reference](doc/api.md) for function signatures, frame item fields, lifecycle events, and compatibility helpers. In Neovim, use `:help unwind-api`. See the [maintainer guide](doc/breakdown.md) for the repository layout.

@@ -4,6 +4,7 @@
 
 local parser = require('unwind.parser')
 local sessions = require('unwind.sessions')
+local frame_model = require('unwind.frames')
 local session_actions = require('unwind.session_actions')
 local state = require('unwind.state')
 local text_util = require('unwind.text')
@@ -627,13 +628,10 @@ function M.synchronize(buf, session, opts)
   local config = unwind.config or {}
   local original_frames = editing_frames(buf, session)
 
-  -- 1. Build lookup map uid_to_raw from session.raw_frames and track seen_uids
-  local uid_to_raw = {}
-  for _, rf in ipairs(session.raw_frames or {}) do
-    if rf.uid then
-      uid_to_raw[rf.uid] = rf
-    end
-  end
+  -- Resolve each staged row against the committed occurrence it represents.
+  local raw_frames = session.raw_frames or {}
+  local positions = frame_model.positions(raw_frames)
+  local original_positions = frame_model.positions(original_frames)
 
   local seen_uids = {}
   local reconciled_visible_frames = {}
@@ -650,8 +648,9 @@ function M.synchronize(buf, session, opts)
       local uid_str = line:match('^%^(%d+)%s+')
       if uid_str then
         local uid = tonumber(uid_str)
-        local raw_frame = uid_to_raw[uid]
-        if raw_frame then
+        local raw_frame = raw_frames[positions[uid]]
+        -- Undo can restore a hidden row. That occurrence is already preserved by merge_visible.
+        if raw_frame and original_positions[uid] then
           if not seen_uids[uid] then
             seen_uids[uid] = true
             table.insert(reconciled_visible_frames, raw_frame)
@@ -670,7 +669,7 @@ function M.synchronize(buf, session, opts)
               string.format('Duplicate: %s:%d', cloned.file or cloned.path, cloned.line or 1)
             )
           end
-        else
+        elseif not raw_frame then
           local parsed = parse_manual_buffer_line(line, session, config)
           if parsed then
             for _, pf in ipairs(parsed) do
@@ -712,19 +711,19 @@ function M.synchronize(buf, session, opts)
   end
 
   -- Compare the relative order of retained rows so deletions and additions do not count as moves.
-  local original_positions = {}
+  local retained_positions = {}
   local retained_index = 0
   for _, frame in ipairs(original_frames) do
     if seen_uids[frame.uid] then
       retained_index = retained_index + 1
-      original_positions[frame.uid] = retained_index
+      retained_positions[frame.uid] = retained_index
     end
   end
 
   local reordered_count = 0
   retained_index = 0
   for _, frame in ipairs(reconciled_visible_frames) do
-    local original_position = original_positions[frame.uid]
+    local original_position = retained_positions[frame.uid]
     if original_position then
       retained_index = retained_index + 1
       if original_position ~= retained_index then
@@ -791,46 +790,23 @@ function M.synchronize(buf, session, opts)
   -- 6. Filter preservation:
   -- If session.filter_enabled == true, hidden vendor frames from session.raw_frames
   -- must be preserved in their closest relative positions rather than dropped.
-  local reconciled_raw_frames = {}
-  if session.filter_enabled then
-    local visible_uids_initial = {}
-    for _, f in ipairs(original_frames) do
-      if f.uid then
-        visible_uids_initial[f.uid] = true
-      end
-    end
+  local reconciled_raw_frames = session.filter_enabled
+      and frame_model.merge_visible(session.raw_frames, original_frames, reconciled_visible_frames)
+    or reconciled_visible_frames
 
-    local rec_idx = 1
-    for _, rf in ipairs(session.raw_frames or {}) do
-      if rf.uid and not visible_uids_initial[rf.uid] then
-        table.insert(reconciled_raw_frames, rf)
-      else
-        if rec_idx <= #reconciled_visible_frames then
-          table.insert(reconciled_raw_frames, reconciled_visible_frames[rec_idx])
-          rec_idx = rec_idx + 1
-        end
-      end
-    end
-    while rec_idx <= #reconciled_visible_frames do
-      table.insert(reconciled_raw_frames, reconciled_visible_frames[rec_idx])
-      rec_idx = rec_idx + 1
-    end
-  else
-    reconciled_raw_frames = reconciled_visible_frames
-  end
-
-  -- 7. Commit via session_actions.replace_frames_in_session
+  -- The persisted rows are committed by the time a listener sees the projection.
   local saved_sessions = state.ensure_sessions_loaded(session.root)
-  local ok, err = session_actions.replace_frames_in_session(session, reconciled_raw_frames, saved_sessions, config)
+  local ok, err = sessions.replace_frames(session, reconciled_raw_frames, saved_sessions, config, function()
+    vim.bo[buf].modified = false
+  end)
   if not ok then
     vim.notify('Unwind: Sync failed: ' .. tostring(err), vim.log.levels.ERROR)
     return false
   end
-  if state.current() ~= session then
+  if state.current() ~= session or not vim.api.nvim_buf_is_valid(buf) then
     return true
   end
 
-  vim.bo[buf].modified = false
   session_actions.refresh_active_presentation(session, true)
   M.render(session, buf)
   return true
@@ -888,14 +864,14 @@ function M.setup_keymaps(buf)
     local session = get_active_session()
     local index = vim.api.nvim_win_get_cursor(0)[1]
     local frame = session and session.frames and session.frames[index]
-    require('unwind').add_current_location({ index = (frame and (frame.raw_index or index) or 0) + 1 })
+    require('unwind').add_current_location({ index = (frame_model.raw_index(session, frame) or 0) + 1 })
   end, true)
 
   bind('O', 'O', 'Add source location before frame', function()
     local session = get_active_session()
     local index = vim.api.nvim_win_get_cursor(0)[1]
     local frame = session and session.frames and session.frames[index]
-    require('unwind').add_current_location({ index = frame and (frame.raw_index or index) or 1 })
+    require('unwind').add_current_location({ index = frame_model.raw_index(session, frame) or 1 })
   end, true)
 
   bind('a', 'a', 'Annotate selected frame', function()

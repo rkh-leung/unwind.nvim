@@ -3,6 +3,10 @@
 
 local M = {}
 
+local function finite_count(value, minimum)
+  return value >= minimum and value < 2 ^ 53
+end
+
 local function clean_error(err)
   if not err then
     return 'unknown error'
@@ -36,6 +40,7 @@ function M.validate(opts)
     add_position = { opts.add_position, 'string', true },
     confirm_sync = { opts.confirm_sync, 'boolean', true },
     picker = { opts.picker, { 'string', 'function' }, true },
+    picker_opts = { opts.picker_opts, 'table', true },
   })
 
   if not ok then
@@ -55,13 +60,13 @@ function M.validate(opts)
     return false, 'picker cannot be an empty string'
   end
 
-  if opts.max_input_bytes and opts.max_input_bytes <= 0 then
-    return false, 'max_input_bytes must be a positive number'
+  if opts.max_input_bytes and not finite_count(opts.max_input_bytes, 1) then
+    return false, 'max_input_bytes must be a finite number of at least 1'
   end
 
   if opts.max_frames then
-    if opts.max_frames <= 0 then
-      return false, 'max_frames must be a positive number'
+    if not finite_count(opts.max_frames, 1) then
+      return false, 'max_frames must be a finite number of at least 1'
     elseif opts.max_frames > 20000 then
       return false, 'max_frames exceeds maximum allowed limit (20000)'
     end
@@ -82,8 +87,8 @@ function M.validate(opts)
     if not exp_ok then
       return false, clean_error(exp_err)
     end
-    if opts.export.fallback_context_lines and opts.export.fallback_context_lines < 0 then
-      return false, 'fallback_context_lines must be non-negative'
+    if opts.export.fallback_context_lines and not finite_count(opts.export.fallback_context_lines, 0) then
+      return false, 'fallback_context_lines must be a finite, non-negative number'
     end
   end
 

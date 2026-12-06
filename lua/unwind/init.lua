@@ -4,6 +4,7 @@
 local decorator = require('unwind.decorator')
 local ui = require('unwind.ui')
 local sessions = require('unwind.sessions')
+local frame_model = require('unwind.frames')
 local sidebar = require('unwind.sidebar')
 local trace = require('unwind.buffer')
 local events = require('unwind.events')
@@ -20,9 +21,10 @@ local async_parser = require('unwind.async.parser')
 local git = require('unwind.git')
 local revisions = require('unwind.revisions')
 local source_work = require('unwind.source_work')
+local background = require('unwind.background')
 
 local M = {}
-local cancel_import, cancel_export, refresh_request
+local requests = {}
 
 --- Hooks extensibility API
 M.hooks = hooks
@@ -42,29 +44,25 @@ M.off_event = hooks.off_event
 M.state = state.compat
 
 --- Default configuration
+local default_keymaps = {
+  menu = '<leader>w',
+  clipboard = '<leader>c',
+  next = ']u',
+  prev = '[u',
+  next_file = ']f',
+  prev_file = '[f',
+}
+
 M.config = {
   filter_out_of_project = false,
   path_mappings = {},
   max_input_bytes = 2 * 1024 * 1024,
   max_frames = 1000,
-  ignore_patterns = {
-    'shared/bundle/',
-    'vendor/bundle/',
-    '/gems/',
-    'node_modules/',
-    '^/usr/',
-  },
+  ignore_patterns = vim.deepcopy(require('unwind.collector.data').default_ignore_patterns),
   export = {
     fallback_context_lines = 10,
   },
-  keymaps = {
-    menu = '<leader>w',
-    clipboard = '<leader>c',
-    next = ']u',
-    prev = '[u',
-    next_file = ']f',
-    prev_file = '[f',
-  },
+  keymaps = vim.deepcopy(default_keymaps),
   add_position = 'after_active',
   confirm_sync = true,
   picker = 'auto',
@@ -78,6 +76,16 @@ M._installed_keymaps = keymaps_mod.installed_keymaps
 ---@param keymaps table|boolean|nil Keymap table or false to disable
 ---@param force? boolean If true, overrides existing non-Unwind keymaps
 function M.install_keymaps(keymaps, force)
+  if keymaps == true then
+    keymaps = default_keymaps
+  elseif type(keymaps) == 'table' then
+    keymaps = vim.tbl_extend('force', {}, keymaps)
+    for action, default in pairs(default_keymaps) do
+      if keymaps[action] == true then
+        keymaps[action] = default
+      end
+    end
+  end
   keymaps_mod.install_keymaps(keymaps, force, {
     menu = function()
       M.menu()
@@ -150,8 +158,8 @@ function M.setup(opts)
     M.config.ignore_patterns = valid_patterns
     user_opts.ignore_patterns = nil
   end
-  if user_opts.keymaps == false then
-    M.config.keymaps = false
+  if type(user_opts.keymaps) == 'boolean' then
+    M.config.keymaps = user_opts.keymaps and vim.deepcopy(default_keymaps) or false
     user_opts.keymaps = nil
   end
   local force = user_opts.force_keymaps or false
@@ -179,8 +187,9 @@ end
 --- Rebuild runtime derived frames, files, and availability for a session
 ---@param session table
 function M.rebuild_derived(session)
-  local root = session and session.root or state.get_root()
-  session_actions.rebuild_derived(session, M.config, root)
+  if session then
+    session_actions.rebuild_projection(session, M.config)
+  end
 end
 
 --- Clear active session presentation and state
@@ -188,16 +197,9 @@ function M.clear()
   if not trace.allow_session_update(state.current()) then
     return
   end
-  if cancel_import then
-    cancel_import()
+  for _, key in ipairs({ 'import', 'export', 'refresh', 'compare_selection' }) do
+    background.cancel(requests, key)
   end
-  if cancel_export then
-    cancel_export()
-  end
-  if refresh_request and refresh_request.cancel then
-    refresh_request.cancel()
-  end
-  cancel_import, cancel_export, refresh_request = nil, nil, nil
   decorator.clear()
   ui.close_sidebar_help()
   ui.close()
@@ -278,7 +280,7 @@ function M.activate_session(session, capture_context)
   state.set_current(session)
   local saved_sessions = session.root and state.ensure_sessions_loaded(session.root)
 
-  session_actions.rebuild_derived(session, M.config, session.root, session.saved == true)
+  session_actions.rebuild_projection(session, M.config, nil, session.saved == true)
   session_actions.refresh_revisions(session, saved_sessions, capture_context)
   if state.current() ~= session then
     return
@@ -293,8 +295,7 @@ function M.activate_session(session, capture_context)
     local target = (session.active_index and session.active_index > 0) and session.active_index or 1
     M.jump_to_frame(target)
   else
-    session.active_index = 0
-    session.active_file_index = 0
+    frame_model.select(session, 0)
     decorator.clear()
     sidebar.render(session)
   end
@@ -311,46 +312,98 @@ end
 -- Preserve the immediate path for small traces and synchronous Lua callers.
 local background_min_frames = 32
 
-local function prepare_import(interactive)
-  if cancel_import then
-    cancel_import()
-    cancel_import = nil
+local function same_session_version(session)
+  local root, id = session and session.root, session and session.id
+  local raw, files = session and session.raw_frames, session and session.files
+  local revision = sessions.revision(session)
+  return function()
+    return not session
+      or (
+        session.root == root
+        and session.id == id
+        and session.raw_frames == raw
+        and session.files == files
+        and sessions.revision(session) == revision
+      )
   end
+end
+
+local function same_active_session(session)
+  local same_version = same_session_version(session)
+  return function()
+    return state.current() == session and same_version()
+  end
+end
+
+local function same_view()
+  local win, buf = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
+  return function()
+    return vim.api.nvim_get_current_win() == win and vim.api.nvim_get_current_buf() == buf
+  end
+end
+
+local function task_notice(stale, failure)
+  return function(reason, err)
+    if reason == 'stale' then
+      vim.notify('Unwind: ' .. stale, vim.log.levels.INFO)
+    elseif reason == 'error' then
+      vim.notify('Unwind: ' .. failure .. ': ' .. tostring(err), vim.log.levels.ERROR)
+    end
+  end
+end
+
+local function prefetch(task, session, next_stage, capturing)
+  task:stage(function(done)
+    local cancel = revisions.prefetch(session, done, capturing)
+    if not cancel then
+      done()
+    end
+    return cancel
+  end, next_stage)
+end
+
+local function prepare_import(interactive)
+  background.cancel(requests, 'import')
   if not interactive then
     return
   end
 
-  local original_session = state.current()
-  local win, buf = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
+  local original = state.current()
+  local same_session, view_current, config = same_active_session(original), same_view(), M.config
   return function(root, frames, capture, publish)
     if #frames < background_min_frames then
       return false
     end
-    local function is_current()
-      return state.current() == original_session
-        and vim.api.nvim_get_current_win() == win
-        and vim.api.nvim_get_current_buf() == buf
-        and not trace.has_staged_edits(original_session)
-    end
-    local function start(checkouts)
-      cancel_import = source_work.run(is_current, function(work)
+    local task = background.replace(requests, 'import', {
+      is_current = function()
+        return same_session()
+          and view_current()
+          and M.config == config
+          and vim.fs.normalize(vim.fn.getcwd()) == root
+          and not trace.has_staged_edits(original)
+      end,
+      finished = task_notice(
+        'Import skipped because the view or source changed.',
+        'Could not review the imported trace'
+      ),
+    })
+    prefetch(task, { root = root, raw_frames = frames }, function(checkouts)
+      local observed = source_work.observe()
+      task:run(function(work)
         return capture(checkouts, work)
-      end, function(session, context)
-        cancel_import = nil
-        publish(session, context)
-      end, function(err)
-        cancel_import = nil
-        if err then
-          vim.notify('Unwind: Could not review the imported trace: ' .. tostring(err), vim.log.levels.ERROR)
-        else
-          vim.notify('Unwind: Import skipped because the view or source changed.', vim.log.levels.INFO)
-        end
-      end)
-    end
-    cancel_import = revisions.prefetch({ root = root, raw_frames = frames }, start, true)
-    if not cancel_import then
-      start()
-    end
+      end, function(session, ctx)
+        publish(session, ctx, function()
+          if not task:check() then
+            return false
+          end
+          if not observed.validate() then
+            task:finish('stale')
+            return false
+          end
+          return true
+        end)
+      end, { work = observed, budget_ms = 6 })
+    end, true)
     vim.notify('Unwind: Reviewing the imported trace…', vim.log.levels.INFO)
     return true
   end
@@ -364,11 +417,16 @@ end
 ---@param text string
 ---@return table|nil session
 function M.ingest(text, interactive)
-  if not trace.allow_session_update(state.current()) then
+  local original = state.current()
+  if not trace.allow_session_update(original) then
     return
   end
   local was_sidebar_open = sidebar.is_open()
+  local is_current = same_active_session(original)
   return ingest.from_text(text, M.config, function(sess)
+    if not is_current() or not trace.allow_session_update(original) then
+      return false
+    end
     state.set_current(sess)
     M.rebuild_derived(sess)
     if was_sidebar_open then
@@ -378,15 +436,14 @@ function M.ingest(text, interactive)
     end
     events.emit('session_activated', sess)
     if state.current() ~= sess then
-      return
+      return false
     end
 
     if sess.frames and #sess.frames > 0 then
       local target = (sess.active_index and sess.active_index > 0) and sess.active_index or 1
       M.jump_to_frame(target)
     else
-      sess.active_index = 0
-      sess.active_file_index = 0
+      frame_model.select(sess, 0)
       decorator.clear()
       if was_sidebar_open then
         sidebar.render(sess)
@@ -395,42 +452,55 @@ function M.ingest(text, interactive)
   end, prepare_import(interactive))
 end
 
+local function activate_import(original)
+  local is_current = same_active_session(original)
+  return function(session, capture_context)
+    if not is_current() then
+      return false
+    end
+    return M.activate_session(session, capture_context) ~= false and state.current() == session
+  end
+end
+
 --- Ingest stacktrace from clipboard register '+'
 ---@return table|nil session
 function M.ingest_clipboard(interactive)
-  if not trace.allow_session_update(state.current()) then
+  local original = state.current()
+  if not trace.allow_session_update(original) then
     return
   end
-  return ingest.from_clipboard(M.config, function(sess, capture_context)
-    M.activate_session(sess, capture_context)
-  end, prepare_import(interactive))
+  return ingest.from_clipboard(M.config, activate_import(original), prepare_import(interactive))
 end
 
 --- Ingest stacktrace from a 1-indexed line range
 ---@param line1 number
 ---@param line2 number
 function M.ingest_range(line1, line2, interactive)
-  if not trace.allow_session_update(state.current()) then
+  local original = state.current()
+  if not trace.allow_session_update(original) then
     return
   end
-  return ingest.from_range(line1, line2, M.config, function(sess, capture_context)
-    M.activate_session(sess, capture_context)
-  end, prepare_import(interactive))
+  return ingest.from_range(line1, line2, M.config, activate_import(original), prepare_import(interactive))
 end
 
 --- Ingest stacktrace from visual selection range
 function M.ingest_selection(interactive)
-  if not trace.allow_session_update(state.current()) then
+  local original = state.current()
+  if not trace.allow_session_update(original) then
     return
   end
-  return ingest.from_selection(M.config, function(sess, capture_context)
-    M.activate_session(sess, capture_context)
-  end, prepare_import(interactive))
+  return ingest.from_selection(M.config, activate_import(original), prepare_import(interactive))
 end
 
 --- Populate the quickfix list for native frame navigation
 function M.quickfix()
   navigation.quickfix(state.current())
+end
+
+-- Loaded traces acquire their raw indices when first projected.
+local function needs_visible_projection(session)
+  local first = session and session.saved and session.raw_frames and session.raw_frames[1]
+  return first and session.filter_enabled and #(session.frames or {}) == 0 and not first.raw_index
 end
 
 --- Export active debugging session to a Markdown scratch buffer
@@ -439,11 +509,10 @@ end
 ---@return integer? bufnr Created buffer handle for a synchronous export
 function M.export(session, opts, interactive)
   session = session or state.current()
-  local export_opts = vim.tbl_deep_extend('force', {}, M.config.export or {}, opts or {})
-  if cancel_export then
-    cancel_export()
-    cancel_export = nil
-  end
+  local config = M.config
+  local export_opts = vim.tbl_deep_extend('force', {}, config.export or {}, opts or {})
+  local visible_scope = export_opts.scope == 'visible' or (not export_opts.scope and export_opts.mode == 'compact')
+  background.cancel(requests, 'export')
   if
     interactive
     and session
@@ -451,23 +520,34 @@ function M.export(session, opts, interactive)
     and export_opts.mode ~= 'compact'
     and #session.raw_frames >= background_min_frames
   then
-    local win, buf = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
-    local function is_current()
-      return state.current() == session
-        and vim.api.nvim_get_current_win() == win
-        and vim.api.nvim_get_current_buf() == buf
-    end
-    local function start(checkouts)
-      cancel_export = export.export_in_background(session, export_opts, checkouts, is_current, function()
-        cancel_export = nil
-      end)
-    end
-    cancel_export = revisions.prefetch(session, start)
-    if not cancel_export then
-      start()
-    end
+    local same_origin = same_active_session(state.current())
+    local same_target, view_current = same_session_version(session), same_view()
+    local task = background.replace(requests, 'export', {
+      is_current = function()
+        return same_origin() and same_target() and view_current() and M.config == config
+      end,
+      finished = task_notice(
+        'Export skipped because the view, trace, or source changed.',
+        'Could not build the export'
+      ),
+    })
+    prefetch(task, session, function(checkouts)
+      local snapshot = vim.deepcopy(session)
+      task:run(function(work)
+        if visible_scope and needs_visible_projection(snapshot) then
+          session_actions.rebuild_projection(snapshot, config, { work = work })
+        end
+        return export.build(snapshot, export_opts, checkouts, work)
+      end, function(result)
+        export.open_report(snapshot, result)
+      end, { work = source_work.observe() })
+    end)
     vim.notify('Unwind: Building the Markdown export…', vim.log.levels.INFO)
     return
+  end
+  if visible_scope and needs_visible_projection(session) then
+    session = vim.deepcopy(session)
+    session_actions.rebuild_projection(session, config)
   end
   return export.export_to_buffer(session, export_opts)
 end
@@ -475,12 +555,11 @@ end
 --- Ingest stacktrace from a file path
 ---@param filepath string
 function M.ingest_file(filepath, interactive)
-  if not trace.allow_session_update(state.current()) then
+  local original = state.current()
+  if not trace.allow_session_update(original) then
     return
   end
-  return ingest.from_file(filepath, M.config, function(sess, capture_context)
-    M.activate_session(sess, capture_context)
-  end, prepare_import(interactive))
+  return ingest.from_file(filepath, M.config, activate_import(original), prepare_import(interactive))
 end
 
 --- Open an interactive floating scratchpad to paste/type a stacktrace
@@ -506,13 +585,18 @@ end
 --- Create a new empty untitled session and open sidebar
 ---@return table? session
 function M.new_session()
+  local original = state.current()
+  if not trace.allow_session_update(original) then
+    return
+  end
+  local is_current = same_active_session(original)
   local root = state.get_root()
   local session = sessions.create({
     root = root,
     name = nil,
     transient = true,
   })
-  if M.activate_session(session) ~= false then
+  if is_current() and M.activate_session(session) ~= false and state.current() == session then
     return session
   end
 end
@@ -541,23 +625,24 @@ function M.annotate(frame_idx, session)
     end
     target_frame = frames[index]
   end
-  if not target_frame then
+  local key = frame_model.key(target_frame)
+  local _, committed = frame_model.find(session.raw_frames, key)
+  if not committed then
     vim.notify('Unwind: Frame not found.', vim.log.levels.WARN)
     return
   end
 
-  local current_note = target_frame.note or ''
+  local original = state.current()
+  local current_note = committed.note or ''
 
   ui.prompt_input('Annotate frame', current_note, function(input_text)
-    -- Finding 3: Abort if target session is no longer active
-    if state.current() ~= session or not trace.allow_session_update(session) then
+    if state.current() ~= original or not trace.allow_session_update(session) then
       return
     end
 
-    -- Finding 2 & 4: Route update through transactional annotate_frame_in_session using target_frame identity
     local root = session.root or state.get_root()
     local saved_sessions = state.ensure_sessions_loaded(root)
-    session_actions.annotate_frame_in_session(session, target_frame, input_text, saved_sessions, M.config)
+    session_actions.annotate_frame_by_key(session, key, input_text, saved_sessions)
   end)
 end
 
@@ -575,12 +660,11 @@ function M.prompt_save_session(session)
     return
   end
   local root = session and session.root or state.get_root()
-  local saved_sessions = state.ensure_sessions_loaded(root)
   ui.prompt_input('Save session as', session.name or 'Session 1', function(name)
     if not trace.allow_session_update(session) then
       return
     end
-    local ok, err = sessions.save_working(session, name, saved_sessions, root)
+    local ok, err = sessions.save_working(session, name, state.ensure_sessions_loaded(root), root)
     if not ok then
       vim.notify('Unwind: ' .. tostring(err), vim.log.levels.ERROR)
     else
@@ -602,10 +686,14 @@ function M.add_current_location(opts)
   opts = opts or {}
   local insert_idx = opts.index
   local frame_count = #(session and session.raw_frames or {})
-  if insert_idx ~= nil
+  if
+    insert_idx ~= nil
     and (type(insert_idx) ~= 'number' or insert_idx % 1 ~= 0 or insert_idx < 1 or insert_idx > frame_count + 1)
   then
-    vim.notify(('Unwind: Insertion index must be a whole number from 1 to %d.'):format(frame_count + 1), vim.log.levels.WARN)
+    vim.notify(
+      ('Unwind: Insertion index must be a whole number from 1 to %d.'):format(frame_count + 1),
+      vim.log.levels.WARN
+    )
     return
   end
   ui.ensure_source_window()
@@ -655,48 +743,38 @@ function M.add_current_location(opts)
   end
 
   if not session then
+    local is_current = same_active_session(nil)
     session = sessions.create({
       root = root,
       name = nil,
       transient = true,
       filter_enabled = M.config.filter_out_of_project or false,
     })
+    if not is_current() then
+      return
+    end
     state.set_current(session)
   end
 
   local raw_frames = session.raw_frames or {}
   if not insert_idx then
     local pos = opts.position or M.config.add_position or 'after_active'
-    local active_idx = session.active_index or 0
-    local active_frame = (active_idx > 0 and session.frames) and session.frames[active_idx] or nil
+    local raw_index = frame_model.raw_index(session, frame_model.active(session))
     if pos == 'after_active' then
-      if active_frame then
-        local raw_idx = active_frame.raw_index or active_idx
-        insert_idx = raw_idx + 1
-      else
-        insert_idx = #raw_frames + 1
-      end
+      insert_idx = (raw_index or #raw_frames) + 1
     elseif pos == 'before_active' then
-      if active_frame then
-        local raw_idx = active_frame.raw_index or active_idx
-        insert_idx = raw_idx
-      else
-        insert_idx = 1
-      end
+      insert_idx = raw_index or 1
     else
       insert_idx = #raw_frames + 1
     end
   end
 
-  local ok, err = sessions.add_frame(session, frame_data, insert_idx, saved_sessions)
+  local ok, err = sessions.add_frame(session, frame_data, insert_idx, saved_sessions, true)
   if not ok then
     vim.notify('Unwind: Failed to add location: ' .. tostring(err or 'persistence error'), vim.log.levels.ERROR)
     return
   end
 
-  local inserted_raw_frame = session.raw_frames[insert_idx]
-
-  M.rebuild_derived(session)
   if state.current() ~= session then
     return
   end
@@ -716,24 +794,12 @@ function M.add_current_location(opts)
     sidebar.render(session)
   end
 
-  local new_derived_idx = nil
-  for d_idx, f in ipairs(session.frames or {}) do
-    if
-      f == inserted_raw_frame
-      or f.raw_index == insert_idx
-      or (inserted_raw_frame and f.uid == inserted_raw_frame.uid)
-    then
-      new_derived_idx = d_idx
-      break
-    end
+  if session.active_index > 0 then
+    M.jump_to_frame(session.active_index)
+  else
+    decorator.clear()
   end
 
-  if not new_derived_idx then
-    new_derived_idx = #session.frames
-  end
-
-  session.active_index = new_derived_idx
-  M.jump_to_frame(new_derived_idx)
   vim.notify(
     string.format('Unwind: Added location %s:%d to session.', frame_data.file or frame_data.path, frame_data.line),
     vim.log.levels.INFO
@@ -742,28 +808,102 @@ end
 
 --- Select two persisted sessions without activating either one.
 function M.compare_saved_traces()
-  local saved = sessions.load(state.get_root())
+  background.cancel(requests, 'compare_selection')
+  local root = state.get_root()
+  local saved = sessions.load(root)
   if #saved < 2 then
     vim.notify('Unwind: Save two traces in this project to compare them.', vim.log.levels.WARN)
     return
   end
 
+  local task = background.replace(requests, 'compare_selection', {
+    is_current = function()
+      return state.get_root() == root
+    end,
+    finished = task_notice('Compare skipped because the project changed.', 'Could not select saved traces'),
+  })
   local function label(session)
     return vim.fn.strtrans(session.name)
   end
-  vim.ui.select(saved, { prompt = 'Select baseline trace', format_item = label }, function(baseline)
+  task:stage(function(done)
+    vim.ui.select(saved, { prompt = 'Select baseline trace', format_item = label }, done)
+  end, function(baseline)
     if not baseline then
+      task:cancel()
       return
     end
     local others = vim.tbl_filter(function(session)
       return session ~= baseline
     end, saved)
-    vim.ui.select(others, { prompt = 'Compare with ' .. label(baseline), format_item = label }, function(comparison)
+    task:stage(function(done)
+      vim.ui.select(others, { prompt = 'Compare with ' .. label(baseline), format_item = label }, done)
+    end, function(comparison)
       if comparison then
-        require('unwind.compare').open(baseline, comparison)
+        task:publish(require('unwind.compare').open, baseline, comparison)
+      else
+        task:cancel()
       end
     end)
   end)
+end
+
+local function reload_saved_sessions(root)
+  local active = state.current()
+  local active_id = active and active.id
+  local saved_here = active and active.root == root and active.saved
+
+  local function reload(keep_copy)
+    if state.get_root() ~= root or state.current() ~= active or (active and active.id ~= active_id) then
+      return
+    end
+    local loaded = state.reload_sessions(root)
+    if not loaded then
+      return
+    end
+
+    if saved_here then
+      local replacement
+      if not keep_copy then
+        for _, saved in ipairs(loaded) do
+          if saved.id == active_id then
+            replacement = saved
+            break
+          end
+        end
+      end
+      if replacement then
+        replacement.active_index = active.active_index
+        session_actions.rebuild_projection(replacement, M.config)
+        revisions.refresh(replacement, git.context())
+        state.set_current(replacement)
+        events.emit('session_activated', replacement)
+        session_actions.refresh_active_presentation(replacement)
+      else
+        sessions.detach(active)
+        local buf = trace.get()
+        if buf then
+          trace.update_view_chrome(active, buf)
+        end
+        vim.notify(
+          'Unwind: Reloaded saved sessions and kept the current trace as an unsaved copy.',
+          vim.log.levels.INFO
+        )
+        return
+      end
+    end
+    vim.notify('Unwind: Reloaded saved sessions for this project.', vim.log.levels.INFO)
+  end
+
+  if saved_here and trace.has_staged_edits(active) then
+    local keep = 'Keep staged edits in an unsaved copy'
+    vim.ui.select({ keep, 'Cancel' }, { prompt = 'Reload saved sessions with staged trace edits?' }, function(choice)
+      if choice == keep then
+        reload(true)
+      end
+    end)
+  else
+    reload(false)
+  end
 end
 
 --- Open persistent session manager menu
@@ -774,6 +914,7 @@ function M.menu()
   local items = {}
   table.insert(items, { type = 'new_session' })
   table.insert(items, { type = 'import_clipboard' })
+  table.insert(items, { type = 'reload_sessions' })
   if #saved_sessions >= 2 then
     table.insert(items, { type = 'compare' })
   end
@@ -806,9 +947,13 @@ function M.menu()
 
   if #saved_sessions > 0 then
     table.insert(items, { type = 'separator', text = 'Saved Sessions' })
+    local mappings = M.config.path_mappings
+    local resolution = mappings and next(mappings) and require('unwind.parser').resolution_context(root, mappings)
     for _, s in ipairs(saved_sessions) do
       local total_count = s.raw_frames and #s.raw_frames or 0
-      local project_count = sessions.get_project_frame_count(s, root, M.config.ignore_patterns)
+      -- Match what activation would resolve without changing the cached trace.
+      local project_count =
+        sessions.get_project_frame_count(s, root, M.config.ignore_patterns, s ~= session and resolution)
       local sz, is_exact = sessions.get_size(s)
       local sz_str
       if is_exact then
@@ -835,6 +980,9 @@ function M.menu()
       M.ingest_clipboard(true)
     end,
     on_compare = M.compare_saved_traces,
+    on_reload = function()
+      reload_saved_sessions(root)
+    end,
     on_save = function()
       if session then
         M.prompt_save_session(session)
@@ -863,7 +1011,12 @@ function M.menu()
     end,
     on_rename = function(target_session)
       ui.prompt_input('Rename session', target_session.name, function(new_name)
-        local ok, err = sessions.rename(target_session, new_name, saved_sessions, root)
+        local current_list = state.ensure_sessions_loaded(root)
+        if not vim.tbl_contains(current_list, target_session) then
+          vim.notify('Unwind: Reopen the session manager to rename the current saved session.', vim.log.levels.WARN)
+          return
+        end
+        local ok, err = sessions.rename(target_session, new_name, current_list, root)
         if not ok then
           vim.notify('Unwind: ' .. tostring(err), vim.log.levels.ERROR)
         else
@@ -878,9 +1031,9 @@ function M.menu()
       if not trace.allow_session_update(target_session) then
         return
       end
-      local ok = sessions.delete(target_session, saved_sessions, root)
+      local ok, err = sessions.delete(target_session, saved_sessions, root)
       if not ok then
-        vim.notify("Unwind: Failed to delete session '" .. (target_session.name or '') .. "'.", vim.log.levels.ERROR)
+        vim.notify('Unwind: ' .. (err or 'The saved session could not be deleted.'), vim.log.levels.ERROR)
       else
         vim.notify("Unwind: Deleted session '" .. (target_session.name or '') .. "'.", vim.log.levels.INFO)
         if state.current() == target_session then
@@ -908,12 +1061,16 @@ end
 function M.open_buffer()
   local session = state.current()
   if not session then
+    local is_current = same_active_session(nil)
     session = sessions.create({
       root = state.get_root(),
       name = nil,
       transient = true,
       filter_enabled = M.config.filter_out_of_project or false,
     })
+    if not is_current() then
+      return
+    end
     state.set_current(session)
   end
 
@@ -970,92 +1127,50 @@ end
 
 --- Refresh file availability. The command can defer external probes.
 function M.refresh_availability(interactive)
-  local previous = refresh_request
-  local request = {}
-  refresh_request = request
-  if previous and previous.cancel then
-    previous.cancel()
-  end
-
+  background.cancel(requests, 'refresh')
   local session = state.current()
   if not session then
     return
   end
-  local root, original_files = session.root, session.files
-  local function is_current()
-    return refresh_request == request
-      and state.current() == session
-      and session.root == root
-      and session.files == original_files
-  end
 
+  local root, config = session.root, M.config
+  local same_session = same_active_session(session)
+  local task = background.replace(requests, 'refresh', {
+    is_current = function()
+      return same_session() and M.config == config
+    end,
+    finished = task_notice('Refresh skipped because the trace or source changed.', 'Could not review the trace'),
+  })
   local function refresh(ruby, env)
-    if not is_current() then
-      return
-    end
-    local function apply(checkouts)
-      if not is_current() then
-        return
-      end
+    local function publish(checkouts, draft)
       if ruby then
         ruby.use_environment(root, env)
       end
-      local function publish(draft)
-        refresh_request = nil
-        session_actions.refresh_availability(
-          session,
-          M.config,
-          state.ensure_sessions_loaded(root),
-          ruby ~= nil,
-          checkouts,
-          draft
-        )
-      end
-      if not interactive or #session.raw_frames < background_min_frames then
-        publish()
-        return
-      end
+      session_actions.refresh_availability(
+        session,
+        config,
+        state.ensure_sessions_loaded(root),
+        ruby ~= nil,
+        checkouts,
+        draft
+      )
+    end
+    if not interactive or #session.raw_frames < background_min_frames then
+      task:publish(publish)
+      return
+    end
 
-      local raw_frames, config = session.raw_frames, M.config
-      local changed = false
-      local listener = events.on('session_changed', function(updated)
-        if updated == session then
-          changed = true
-        end
-      end)
-      local function remove_listener()
-        events.off('session_changed', listener)
+    prefetch(task, session, function(checkouts)
+      local work = source_work.observe()
+      if ruby then
+        work.ruby_environment = env or false
       end
-      local cancel = source_work.run(function()
-        return is_current() and not changed and raw_frames == session.raw_frames and config == M.config
-      end, function(work)
-        return session_actions.prepare_refresh(session, config, checkouts, work)
+      task:run(function(review)
+        return session_actions.prepare_refresh(session, config, checkouts, review)
       end, function(draft)
-        remove_listener()
-        publish(draft)
-      end, function(err)
-        remove_listener()
-        if refresh_request == request then
-          refresh_request = nil
-        end
-        if err then
-          vim.notify('Unwind: Could not review the trace: ' .. tostring(err), vim.log.levels.ERROR)
-        elseif state.current() == session then
-          vim.notify('Unwind: Refresh skipped because the trace or source changed.', vim.log.levels.INFO)
-        end
-      end)
-      request.cancel = function()
-        remove_listener()
-        cancel()
-      end
-    end
-    request.cancel = interactive and #session.raw_frames >= background_min_frames and revisions.prefetch(session, apply)
-      or nil
-    if request.cancel then
-      vim.notify('Unwind: Checking Git checkouts…', vim.log.levels.INFO)
-    else
-      apply()
-    end
+        publish(checkouts, draft)
+      end, { work = work, budget_ms = 6 })
+    end)
   end
 
   local ok, ruby
@@ -1069,15 +1184,17 @@ function M.refresh_availability(interactive)
       if path and not seen[path] then
         seen[path] = true
         if ruby.is_library_path(path) then
-          local process = ruby.read_environment_async(root, function(env)
+          task:stage(function(done)
+            local process = ruby.read_environment_async(root, done)
+            if process then
+              vim.notify('Unwind: Checking the Ruby environment…', vim.log.levels.INFO)
+              return function()
+                pcall(process.kill, process, 15)
+              end
+            end
+          end, function(env)
             refresh(ruby, env)
           end)
-          if process then
-            request.cancel = function()
-              pcall(process.kill, process, 15)
-            end
-            vim.notify('Unwind: Checking the Ruby environment…', vim.log.levels.INFO)
-          end
           return
         end
       end
@@ -1156,6 +1273,16 @@ function M.get_frames(opts)
   opts = opts or {}
   local session = opts.session or state.current()
   local picker = require('unwind.picker')
+  if needs_visible_projection(session) then
+    local projected = vim.deepcopy(session)
+    session_actions.rebuild_projection(projected, M.config)
+    local items = picker.get_items(projected, opts)
+    for _, item in ipairs(items) do
+      item.session = session
+      item.frame = session.raw_frames[item.raw_index]
+    end
+    return items
+  end
   return picker.get_items(session, opts)
 end
 

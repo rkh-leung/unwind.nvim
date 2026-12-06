@@ -2,6 +2,7 @@
 local M = {}
 local path = require('unwind.path')
 local persistence = require('unwind.persistence')
+local frames = require('unwind.frames')
 local serial = 0
 local nonce = vim.fn.sha256(vim.fn.tempname() .. tostring(vim.uv.hrtime()))
 
@@ -43,6 +44,18 @@ local function replace_selection(capture, selected)
   }
 end
 
+local function visible_rows(session)
+  local indexes = frames.positions(session and session.raw_frames)
+  local visible = {}
+  for _, frame in ipairs(session and session.frames or {}) do
+    local index = indexes[frames.key(frame)]
+    if index then
+      visible[index] = true
+    end
+  end
+  return visible
+end
+
 function M.capture(session)
   local root = session and session.root or vim.fn.getcwd()
   local capture = {
@@ -55,7 +68,7 @@ function M.capture(session)
     revision = vim.deepcopy(revision(session)),
     frames = vim.deepcopy(session and session.raw_frames or {}),
     rows = {},
-    visible = {},
+    visible = visible_rows(session),
   }
   local reserved, external = {}, {}
   for index, frame in ipairs(capture.frames) do
@@ -99,22 +112,26 @@ function M.capture(session)
       row.file = labels[target]
     end
   end
-  local locations = {}
-  for index, frame in ipairs(session and session.raw_frames or {}) do
-    locations[frame] = index
-  end
-  for _, frame in ipairs(session and session.frames or {}) do
-    local index = locations[frame] or frame.raw_index
-    if capture.rows[index] then
-      capture.visible[index] = true
-    end
-  end
   replace_selection(capture, vim.deepcopy(capture.visible))
   return capture
 end
 
+function M.freshness(capture, session)
+  if
+    capture.owner ~= (session and session.id)
+    or (session and capture.root ~= session.root)
+    or not vim.deep_equal(capture.revision, revision(session))
+  then
+    return 'evidence'
+  end
+  if not vim.deep_equal(capture.visible, visible_rows(session)) then
+    return 'visibility'
+  end
+  return 'current'
+end
+
 function M.is_current(capture, session)
-  return capture.owner == (session and session.id) and vim.deep_equal(capture.revision, revision(session))
+  return M.freshness(capture, session) == 'current'
 end
 
 function M.select(capture, action, first, last)
@@ -162,25 +179,42 @@ end
 
 -- Reject Unicode line separators, ASCII and C1 controls, and surrogate encodings.
 local function valid_note(note)
-  if type(note) ~= 'string' or vim.fn.strchars(note) > 1000
-      or note:find('[%z\1-\31\127]') or note:find('\194[\128-\159]')
-      or note:find('\226\128[\168\169]') or note:find('\237[\160-\191]') then
+  if
+    type(note) ~= 'string'
+    or vim.fn.strchars(note) > 1000
+    or note:find('[%z\1-\31\127]')
+    or note:find('\194[\128-\159]')
+    or note:find('\226\128[\168\169]')
+    or note:find('\237[\160-\191]')
+  then
     return false
   end
-  local text = note:gsub(' ', ''):gsub(' ', ''):gsub(' ', ''):gsub('\226\128[\128-\138\175]', '')
-    :gsub(' ', ''):gsub('　', '')
+  local text = note
+    :gsub(' ', '')
+    :gsub(' ', '')
+    :gsub(' ', '')
+    :gsub('\226\128[\128-\138\175]', '')
+    :gsub(' ', '')
+    :gsub('　', '')
   return text ~= ''
 end
 
 -- Keep these rules in sync with validate_proposal in the stdio server.
 function M.validate(selected, draft)
-  assert(has_only_keys(draft, { snapshot = true, steps = true }) and draft.snapshot == selected.wire.snapshot,
-    'Invalid walkthrough proposal or snapshot')
+  assert(
+    has_only_keys(draft, { snapshot = true, steps = true }) and draft.snapshot == selected.wire.snapshot,
+    'Invalid walkthrough proposal or snapshot'
+  )
   assert(vim.islist(draft.steps) and #draft.steps >= 1 and #draft.steps <= 64, 'Expected 1 to 64 steps')
   local seen = {}
   for _, step in ipairs(draft.steps) do
-    assert(has_only_keys(step, { id = true, note = true }) and type(step.id) == 'string'
-      and selected.entries[step.id] and not seen[step.id], 'Expected a distinct attached frame ID')
+    assert(
+      has_only_keys(step, { id = true, note = true })
+        and type(step.id) == 'string'
+        and selected.entries[step.id]
+        and not seen[step.id],
+      'Expected a distinct attached frame ID'
+    )
     seen[step.id] = true
     assert(valid_note(step.note), 'Expected a single-line note of up to 1000 characters')
   end
