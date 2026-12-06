@@ -58,6 +58,17 @@ workflow('the exact frame cap with non-frame trailing lines keeps a successful L
   summary(2)
 end)
 
+workflow('invalid Lua input preserves the active trace and never reads unrelated buffer lines', function()
+  local session = assert(unwind.ingest(line))
+  assert(unwind.ingest({ line }) == nil)
+  assert(unwind.ingest_file({ 'source.lua' }) == nil)
+  assert(unwind.ingest_range(0, 1) == nil)
+  assert(unwind.ingest_range(1.5, 2) == nil)
+  assert(unwind.ingest_range(1, vim.api.nvim_buf_line_count(0) + 1) == nil)
+  assert(state.current() == session)
+  summary(1)
+end)
+
 workflow('a recognizable frame after the cap is reported', function()
   unwind.setup({ max_frames = 2, filter_out_of_project = false })
   vim.api.nvim_buf_set_lines(0, 0, -1, false, {
@@ -104,6 +115,46 @@ workflow('a file at exactly both limits reports a complete read', function()
   local count, session = arity(unwind.ingest_file('exact.txt'))
   assert(count == 1 and #session.raw_frames == 2)
   summary(2)
+end)
+
+workflow('a high byte limit uses bounded reads even for a small file', function()
+  unwind.setup({ max_input_bytes = 2 ^ 40 })
+  assert(vim.fn.writefile({ 'source.lua:2' }, 'small-trace.txt') == 0)
+  local open, largest_read = io.open, 0
+  rawset(io, 'open', function(path, ...)
+    local file, err = open(path, ...)
+    if path ~= 'small-trace.txt' or not file then
+      return file, err
+    end
+    return {
+      read = function(_, count)
+        largest_read = math.max(largest_read, count)
+        if count > 64 * 1024 then
+          return nil, 'read request exceeds fixture allocation budget'
+        end
+        return file:read(count)
+      end,
+      close = function()
+        return file:close()
+      end,
+    }
+  end)
+  local ok, session = pcall(unwind.ingest_file, 'small-trace.txt')
+  rawset(io, 'open', open)
+  assert(ok, session)
+  assert(largest_read > 0 and largest_read <= 64 * 1024, 'the import read beyond its per-read budget')
+  assert(session and #session.raw_frames == 1)
+  summary(1)
+end)
+
+workflow('bounded reads detect truncation after a complete frame in a later chunk', function()
+  local padding = string.rep(' ', 64 * 1024)
+  local limit = #padding + 1 + #line
+  unwind.setup({ max_input_bytes = limit })
+  assert(vim.fn.writefile({ padding, line:sub(1, -2), 'ignored.lua:1' }, 'chunked-trace.txt', 'b') == 0)
+  local session = assert(unwind.ingest_file('chunked-trace.txt'))
+  assert(#session.raw_frames == 1 and session.raw_frames[1].line == 2)
+  summary(1, limit)
 end)
 
 workflow('an oversized clipboard can hit both limits in the same import', function()

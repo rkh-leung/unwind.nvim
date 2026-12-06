@@ -32,32 +32,36 @@ end
 
 local function list_files(dir)
   local files = {}
-  local fd = uv.fs_scandir(dir)
-  if not fd then
-    return files
-  end
+  local fd, err = uv.fs_scandir(dir)
+  assert(fd, 'Could not list fixtures in ' .. dir .. ': ' .. tostring(err))
   while true do
     local name = uv.fs_scandir_next(fd)
     if not name then
       break
     end
-    table.insert(files, name)
+    if vim.fn.filereadable(dir .. '/' .. name) == 1 then
+      table.insert(files, name)
+    end
   end
+  table.sort(files)
   return files
 end
 
 local fixtures = list_files(fixtures_dir)
+assert(#fixtures > 0, 'No parser fixtures found in ' .. fixtures_dir)
+local fixture_names = {}
 for _, name in ipairs(fixtures) do
-  if not name:match('%.golden$') and name ~= 'parser_golden' then
-    local fixture_path = fixtures_dir .. '/' .. name
-    local golden_path = golden_dir .. '/' .. name .. '.golden'
-    local content = read_file(fixture_path)
-    local actual = parser.parse(content, { root = golden_root })
-    local expected = load_golden(golden_path)
-    if not vim.deep_equal(actual, expected) then
-      error(string.format('Parser output for %s does not match golden file', name))
-    end
-  end
+  fixture_names[name .. '.golden'] = true
+end
+for _, name in ipairs(list_files(golden_dir)) do
+  assert(fixture_names[name], 'Golden file has no parser fixture: ' .. name)
+end
+for _, name in ipairs(fixtures) do
+  local golden_path = golden_dir .. '/' .. name .. '.golden'
+  assert(vim.fn.filereadable(golden_path) == 1, 'Parser fixture has no golden file: ' .. name)
+  local actual = parser.parse(read_file(fixtures_dir .. '/' .. name), { root = golden_root })
+  local expected = load_golden(golden_path)
+  assert(vim.deep_equal(actual, expected), string.format('Parser output for %s does not match golden file', name))
 end
 
 print('All parser equivalence golden tests passed')

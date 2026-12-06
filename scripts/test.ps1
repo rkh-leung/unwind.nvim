@@ -18,7 +18,9 @@ $Total = 0
 $Passed = 0
 
 Push-Location $RepoRoot
+$PreviousCommandCase = $env:UNWIND_COMMAND_CASE
 try {
+    $env:UNWIND_COMMAND_CASE = $null
     Write-Host "=========================================================="
     Write-Host "Unwind Headless Test Runner"
     Write-Host "Repository: $RepoRoot"
@@ -26,18 +28,20 @@ try {
     Write-Host "=========================================================="
 
     $TestFiles = git -c core.fsmonitor=false ls-files --cached --others --exclude-standard 'tests/*_spec.lua' 'tests/**/*_spec.lua' | Sort-Object -Unique
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not discover test suites."
+    }
 
     foreach ($testFile in $TestFiles) {
         if ([string]::IsNullOrWhiteSpace($testFile)) {
             continue
         }
         $Total++
-        $luaPath = $testFile -replace '\\', '/'
         Write-Host ""
         Write-Host "--- Running: $testFile ---"
 
         $ErrorActionPreference = "Continue"
-        & nvim --headless -u NONE -i NONE -n -c "set rtp+=." -c "lua local ok, err = pcall(dofile, '$luaPath'); if not ok then print('ERROR: ' .. tostring(err)); vim.cmd('cquit 1') else vim.cmd('qa!') end"
+        & nvim --headless -u NONE -i NONE -n --cmd 'set runtimepath^=.' -l scripts/run-spec.lua $testFile
         $exitCode = $LASTEXITCODE
         $ErrorActionPreference = "Stop"
 
@@ -55,11 +59,12 @@ try {
     Write-Host "Summary: $Passed/$Total suites passed ($Failed failed)"
     Write-Host "=========================================================="
 
-    if ($Failed -ne 0) {
+    if ($Total -eq 0 -or $Failed -ne 0) {
         exit 1
     }
     exit 0
 } finally {
+    $env:UNWIND_COMMAND_CASE = $PreviousCommandCase
     Pop-Location
     Remove-Item -Recurse -Force $TempIsolatedDir -ErrorAction SilentlyContinue
 }

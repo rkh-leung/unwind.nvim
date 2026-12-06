@@ -4,7 +4,7 @@ This guide explains how to run Unwind from a checkout, find the code that owns a
 
 ## Run the checkout in a clean Neovim
 
-Use Neovim 0.10 or later, Bash, Git, and Python 3.10 or later for the full suite on macOS or Linux. The runner uses Git to discover specs, and some specs create temporary Git repositories. The MCP suite starts the Python stdio server, and the payload benchmark suite uses Python's strict zip. A Lua Tree-sitter parser lets you exercise method extraction and relocation. Ruby resolver work may also need a local Ruby executable or a test fixture for the relevant version manager. Clipboard tests can run with a fake provider.
+Use stable Neovim 0.12.6, Bash, Git, and Python 3.10 or later (as `python3`) for the full suite on macOS or Linux. The runner uses Git to discover specs, and some specs create temporary Git repositories. The MCP suite starts the Python stdio server, and the payload benchmark suite uses Python's strict zip. A Lua Tree-sitter parser lets you exercise method extraction and relocation. Ruby resolver work may also need a local Ruby executable or a test fixture for the relevant version manager. Clipboard tests can run with a fake provider.
 
 From the repository root, copy this setup into your shell. It creates a small project and puts saved sessions and logs in a temporary directory. To reuse the fixture and saved state, rerun only the parenthesized launcher. In a second shell, set `unwind_checkout` and `unwind_sandbox` to the same paths before launching.
 
@@ -106,7 +106,7 @@ Run the complete suite from the repository root:
 ./scripts/test.sh
 ```
 
-The runner finds tracked and unignored `*_spec.lua` files and starts a fresh headless Neovim process for each, with isolated XDG directories. The specs are Lua scripts using assertions. To iterate on one spec, run the following from the repository root and substitute the path at the end:
+The runner finds tracked and unignored `*_spec.lua` files and starts a fresh headless Neovim process for each, with isolated XDG directories. An empty suite selection fails. The spec launcher gives queued callbacks a turn and treats editor errors as failures. Specs must wait for the timers and processes they start and assert expected results. To iterate on one spec, run the following from the repository root and substitute the path at the end:
 
 ```bash
 (
@@ -118,7 +118,7 @@ The runner finds tracked and unignored `*_spec.lua` files and starts a fresh hea
   export NVIM_LOG_FILE="$unwind_test_dir/nvim.log"
 
   nvim --headless -u NONE -i NONE -n --cmd 'set runtimepath^=.' \
-    -l tests/perf_spec.lua
+    -l scripts/run-spec.lua tests/perf_spec.lua
 )
 ```
 
@@ -137,7 +137,7 @@ Allocate and clean up fixture directories with [environment.lua](../tests/helper
 | Frame identity and source review | [frame and source workflows](../tests/frame_source_workflow_spec.lua), [filter, search, and walkthrough workflows](../tests/audit_followup_spec.lua) |
 | Async ownership and resources | [background publish and cancellation workflows](../tests/background_workflow_spec.lua), [async parser](../tests/async_parser_spec.lua), [deterministic performance and cancellation cases](../tests/perf_spec.lua), [resource lifecycle](../tests/leak_spec.lua), [extension hooks](../tests/hooks_spec.lua) |
 
-For a new parser format, add a representative input plus a similar line that should be ignored. Assert order, path, coordinates, and method where applicable. Files added directly under [tests/fixtures](../tests/fixtures/) are picked up by the golden test and need a corresponding `.golden` file under [parser_golden](../tests/fixtures/parser_golden/). A self-contained parser spec is suitable for small inline inputs.
+For a new parser format, add a representative input plus a similar line that should be ignored. Assert order, path, coordinates, and method where applicable. Each file directly under [tests/fixtures](../tests/fixtures/) must have a corresponding `.golden` file under [parser_golden](../tests/fixtures/parser_golden/). Put fixtures that a spec creates, edits, or removes in a temporary project. A self-contained parser spec is suitable for small inline inputs.
 
 ## Check responsiveness and the terminal UI
 
@@ -158,4 +158,6 @@ Before submitting a UI or source behavior change, try the corresponding workflow
 - **Long-running commands.** Try an import or refresh with at least 32 frames. Check that higher-latency work allows the editor to respond. Switch the originating view or edit a reviewed source while the job is active, then verify cancellation or retry behavior. Close an in-progress comparison with `q`.
 - **Reports and persistence.** Stage a trace edit and open a comparison between saved traces. Check the occurrence order and checkout metadata, then verify the staged text is still present when you close it. To exercise conflicting writes, open the same saved session in two Neovim instances using the disposable project and state directory above. Commit an annotation in the first, then attempt an annotation in the second. Expect a conflict. In the second instance, choose **Reload saved sessions** in `:UnwindMenu` and verify the first write is present before retrying. Repeat with staged rows and verify they survive in the unsaved copy.
 
-The [CI workflow](../.github/workflows/ci.yml) runs the test suite once with the latest upstream stable Neovim in Debian slim (Linux only) and reports Lua lint warnings as advisory in Alpine. Use `./scripts/test.sh` with stable Neovim for local macOS and Linux checks, `.\scripts\test.ps1` in PowerShell for local Windows checks, and `./scripts/benchmark.sh` for local benchmarks. In a pull request, include the user-facing behavior, the entry points exercised, any state or cancellation cases covered, and comparable benchmark figures if the work changes an interactive path. Keep the [README](../README.md) and [Vim help](unwind.txt) in step with command and configuration changes. Record design decisions and performance measurements in the [architecture guide](ARCHITECTURE.md) and [performance report](performance-report.md).
+The [CI workflow](../.github/workflows/ci.yml) runs the test suite on Linux only, with stable Neovim 0.12.6 in `debian:trixie-slim`. The upstream binary needs glibc, and the job installs only the required dependencies. Advisory Lua lint runs separately in Alpine. macOS testing is local only. Use `./scripts/test.sh` with Neovim 0.12.6 for local Linux and macOS checks, `.\scripts\test.ps1` for an optional Windows run, and `./scripts/benchmark.sh` for local benchmarks.
+
+In a pull request, include the user-facing behavior, the entry points exercised, any state or cancellation cases covered, and comparable benchmark figures if the work changes an interactive path. Keep the [README](../README.md) and [Vim help](unwind.txt) in step with command and configuration changes. Record design decisions and performance measurements in the [architecture guide](ARCHITECTURE.md) and [performance report](performance-report.md).

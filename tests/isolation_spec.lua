@@ -31,7 +31,7 @@ do
   -- Verify all persistence paths resolve strictly inside the isolated state directory
   local sentinel_file, sentinel_dir = persistence.storage_path(sentinel_root)
   local norm_state_dir = vim.fs.normalize(isolated.state_dir)
-  assert_true(vim.startswith(sentinel_dir, norm_state_dir), 'storage path resolves inside isolated state dir')
+  assert_true(vim.startswith(sentinel_dir, norm_state_dir .. '/'), 'storage path resolves inside isolated state dir')
 
   vim.fn.mkdir(sentinel_dir, 'p')
 
@@ -72,9 +72,14 @@ do
 
   -- Perform session operations in test
   local s = sessions.create({ root = test_root, name = 'Test Session' })
-  sessions.add_frame(s, { file = 'test.lua', line = 1, origin = 'manual' })
+  assert(sessions.add_frame(s, { file = 'test.lua', line = 1, origin = 'manual' }))
   local list = {}
-  sessions.save_working(s, 'Test Session', list, test_root)
+  local saved, err = sessions.save_working(s, 'Test Session', list, test_root)
+  assert_true(saved, 'could not save the isolated test session: ' .. tostring(err))
+  local stored = sessions.load(test_root)
+  assert_eq(#stored, 1, 'the session was written to isolated state')
+  assert_eq(stored[1].name, 'Test Session')
+  assert_eq(stored[1].raw_frames[1].file, 'test.lua')
 
   -- Verify sentinel file is completely untouched
   local post_stat = (vim.uv or vim.loop).fs_stat(sentinel_file)

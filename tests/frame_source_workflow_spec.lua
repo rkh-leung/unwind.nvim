@@ -91,6 +91,37 @@ workflow('invalid Lua navigation indices preserve the selection', function()
   assert(session.active_index == 1 and api.nvim_get_current_line() == 'return 1')
 end)
 
+workflow('a redirected source jump preserves frame selection without moving the other buffer cursor', function(root)
+  local session = assert(unwind.ingest('source.lua:2\nother.lua:2'))
+  local other = root .. '/other.lua'
+  assert(vim.fn.writefile({ 'return 3', 'return 4' }, other) == 0)
+  local redirected = api.nvim_get_current_buf()
+  api.nvim_win_set_cursor(0, { 1, 0 })
+  api.nvim_create_autocmd('BufEnter', {
+    pattern = other,
+    once = true,
+    callback = function()
+      api.nvim_set_current_buf(redirected)
+    end,
+  })
+  local selected, opened = unwind.jump_to_frame(2)
+  assert(selected and not opened and session.active_index == 2)
+  assert(api.nvim_get_current_buf() == redirected and api.nvim_win_get_cursor(0)[1] == 1)
+end)
+
+workflow('a source buffer callback can replace an incoming trace during its initial jump', function(root)
+  local replacement
+  api.nvim_create_autocmd('BufEnter', {
+    pattern = root .. '/source.lua',
+    once = true,
+    callback = function()
+      replacement = unwind.ingest('replacement.lua:1')
+    end,
+  })
+  assert(unwind.ingest('source.lua:2') == nil)
+  assert(replacement and state.current() == replacement)
+end)
+
 workflow('picker preview reads the same live source as a verified jump', function()
   local session = assert(unwind.ingest('source.lua:2'))
   local source = api.nvim_get_current_buf()
@@ -131,6 +162,23 @@ workflow('quickfix omits any jump target for a stale recorded location', functio
   local item = vim.fn.getqflist()[1]
   assert(item.valid == 0 and item.text:find('[STALE]', 1, true))
   assert(item.bufnr == 0, 'native quickfix can jump to a stale target even when the entry is invalid')
+end)
+
+workflow('direct jumps and quickfix reject outdated buffers for frames without source fingerprints', function(root)
+  local path = root .. '/later.txt'
+  local session = assert(unwind.ingest('later.txt:1'))
+  assert(not session.raw_frames[1].source_anchor)
+  assert(vim.fn.writefile({ 'original text' }, path) == 0)
+  vim.cmd.edit(vim.fn.fnameescape(path))
+  local buf = api.nvim_get_current_buf()
+  vim.bo[buf].autoread = false
+  assert(vim.fn.writefile({ 'updated text' }, path) == 0)
+  local selected, opened = unwind.jump_to_frame(1)
+  vim.cmd.UnwindQuickfix()
+  local item = vim.fn.getqflist()[1]
+  assert(item.valid == 0 and item.text:find('[STALE]', 1, true))
+  assert(selected and not opened and session.active_index == 1)
+  assert(api.nvim_buf_get_lines(buf, 0, 1, false)[1] == 'original text')
 end)
 
 workflow('a loaded target honors the same nohidden failure contract as an unloaded target', function(root)

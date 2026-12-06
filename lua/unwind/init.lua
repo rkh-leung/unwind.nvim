@@ -286,6 +286,9 @@ function M.activate_session(session, capture_context)
     return
   end
   sidebar.open(session)
+  if state.current() ~= session then
+    return
+  end
   events.emit('session_activated', session)
   if state.current() ~= session then
     return
@@ -298,6 +301,9 @@ function M.activate_session(session, capture_context)
     frame_model.select(session, 0)
     decorator.clear()
     sidebar.render(session)
+  end
+  if state.current() ~= session then
+    return
   end
   if session.stale_locations > 0 then
     vim.notify(
@@ -434,6 +440,9 @@ function M.ingest(text, interactive)
     else
       sidebar.render(sess)
     end
+    if state.current() ~= sess then
+      return false
+    end
     events.emit('session_activated', sess)
     if state.current() ~= sess then
       return false
@@ -449,6 +458,7 @@ function M.ingest(text, interactive)
         sidebar.render(sess)
       end
     end
+    return state.current() == sess
   end, prepare_import(interactive))
 end
 
@@ -497,10 +507,8 @@ function M.quickfix()
   navigation.quickfix(state.current())
 end
 
--- Loaded traces acquire their raw indices when first projected.
 local function needs_visible_projection(session)
-  local first = session and session.saved and session.raw_frames and session.raw_frames[1]
-  return first and session.filter_enabled and #(session.frames or {}) == 0 and not first.raw_index
+  return session and session.saved and session.filter_enabled and state.current() ~= session
 end
 
 --- Export active debugging session to a Markdown scratch buffer
@@ -512,6 +520,7 @@ function M.export(session, opts, interactive)
   local config = M.config
   local export_opts = vim.tbl_deep_extend('force', {}, config.export or {}, opts or {})
   local visible_scope = export_opts.scope == 'visible' or (not export_opts.scope and export_opts.mode == 'compact')
+  local reproject = visible_scope and needs_visible_projection(session)
   background.cancel(requests, 'export')
   if
     interactive
@@ -534,8 +543,8 @@ function M.export(session, opts, interactive)
     prefetch(task, session, function(checkouts)
       local snapshot = vim.deepcopy(session)
       task:run(function(work)
-        if visible_scope and needs_visible_projection(snapshot) then
-          session_actions.rebuild_projection(snapshot, config, { work = work })
+        if reproject then
+          session_actions.rebuild_projection(snapshot, config, { work = work }, true)
         end
         return export.build(snapshot, export_opts, checkouts, work)
       end, function(result)
@@ -545,9 +554,9 @@ function M.export(session, opts, interactive)
     vim.notify('Unwind: Building the Markdown export…', vim.log.levels.INFO)
     return
   end
-  if visible_scope and needs_visible_projection(session) then
+  if reproject then
     session = vim.deepcopy(session)
-    session_actions.rebuild_projection(session, config)
+    session_actions.rebuild_projection(session, config, nil, true)
   end
   return export.export_to_buffer(session, export_opts)
 end
@@ -1275,7 +1284,12 @@ function M.get_frames(opts)
   local picker = require('unwind.picker')
   if needs_visible_projection(session) then
     local projected = vim.deepcopy(session)
-    session_actions.rebuild_projection(projected, M.config)
+    session_actions.rebuild_projection(projected, M.config, nil, true)
+    for index, frame in ipairs(projected.raw_frames) do
+      if frame.resolved_path ~= session.raw_frames[index].resolved_path then
+        frame.location_status = nil
+      end
+    end
     local items = picker.get_items(projected, opts)
     for _, item in ipairs(items) do
       item.session = session

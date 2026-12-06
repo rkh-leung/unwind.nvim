@@ -361,10 +361,11 @@ and activate a session.
     end)
     -- unwind.cancel_parse_async(job)
 <
-A new worker cancels the previous one. The worker uses the current Neovim
-executable and can fall back to in-process parsing. cancel_parse_async()
-without a handle targets the current worker. Cancelled workers skip their
-completion callback.
+A new nonempty parse cancels the previous pending parse. The worker uses
+the running Neovim executable. Both the worker and in-process fallback use
+the working directory at the time of the call. cancel_parse_async() without
+a handle cancels the current worker or pending fallback. Cancelled parses
+skip their completion callback.
 
 ==============================================================================
 7. LUA API                                                        *unwind-api*

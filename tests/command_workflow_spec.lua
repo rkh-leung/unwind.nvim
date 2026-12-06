@@ -259,10 +259,12 @@ cases.keymaps = function()
   assert(#assert(unwind.ingest('one.lua:1\ntwo.lua:2\nthree.lua:3')).raw_frames == 2)
 end
 
+local requested = vim.env.UNWIND_COMMAND_CASE
+assert(not requested or cases[requested], 'Unknown UNWIND_COMMAND_CASE: ' .. tostring(requested))
 local isolated = env.setup_isolated_env()
 local checkout = vim.fn.getcwd()
 for _, name in ipairs({ 'root', 'reentry', 'filter', 'index', 'selector', 'replacement', 'keymaps' }) do
-  if not vim.env.UNWIND_COMMAND_CASE or vim.env.UNWIND_COMMAND_CASE == name then
+  if not requested or requested == name then
     print('--> Command workflow: ' .. name)
     unwind.clear()
     state.reset()

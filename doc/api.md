@@ -10,7 +10,7 @@ Load the facade with `local unwind = require("unwind")`. The following inventory
 | `ingest(text, interactive?)` | Parse text and activate a session rooted at the current working directory. Reuse existing trace views. |
 | `ingest_clipboard(interactive?)` | Read the `+` register and activate the imported trace with a sidebar. |
 | `ingest_file(path, interactive?)` | Import a trace file and activate it with a sidebar. Source resolution uses the working directory. |
-| `ingest_range(first, last, interactive?)` | Import inclusive, one-based lines from the current buffer and activate the new trace with a sidebar. |
+| `ingest_range(first, last, interactive?)` | Import inclusive, one-based lines from the current buffer and activate the new trace with a sidebar. Both endpoints must be whole numbers within the buffer and may be supplied in either order. |
 | `ingest_selection(interactive?)` | Import the full lines covered by the stored visual selection and activate the new trace with a sidebar. |
 | `open_input()` | Open the paste window. Submission calls `ingest`. |
 | `unwind(file?, interactive?)` | Dispatch to file import or open the paste window for a blank or omitted argument. |
@@ -21,7 +21,7 @@ Load the facade with `local unwind = require("unwind")`. The following inventory
 | `compare_saved_traces()` | Prompt for two saved sessions in the current project and open an ordered comparison. |
 | `clear()` | Clear the active session and trace presentation. Saved sessions stay available through the menu. |
 
-The `ingest*` functions return the session on immediate success. With `interactive = true`, source review can be deferred and the immediate result can be `nil`. Use `session_activated` to observe activation. Invalid input, staged edits, or a lifecycle callback that switches traces can also leave the import without a result. The `unwind()` dispatcher does not return the imported session.
+The `ingest*` functions return the session on immediate success. With `interactive = true`, source review can be deferred and the immediate result can be `nil`. Use `session_activated` to observe activation. Invalid input, staged edits, or a callback that switches traces can also leave the import without a result. The `unwind()` dispatcher does not return the imported session.
 
 Import diagnostics use Neovim notifications. The summary counts retained frames before filtering and reports any byte or frame limit that truncated the input. The frame-limit check considers recognized frames on complete input lines within the byte limit.
 
@@ -55,7 +55,7 @@ Frame edits operate on committed rows. Resolve staged trace edits before an acti
 | `quickfix()` | Populate and open Neovim's quickfix list for the current frame view. Honors `autoread` for outdated clean buffers. Stale, unavailable, or out-of-range rows retain their display text without a jump target. |
 | `export(session?, opts?, interactive?)` | Open a Markdown buffer. Defaults to the active session. `opts.mode` is `full` or `compact`. `opts.scope` is `all` or `visible`. Full defaults to all committed frames and compact defaults to visible committed frames. `opts.fallback_context_lines` overrides the setup value. Returns the buffer number on immediate success, `-1` if no report buffer can be opened, or `nil` when deferred. Use `:UnwindExport mcp` for attachment inspection. |
 
-Visible queries and exports build a temporary projection when a saved trace has been loaded without opening it. The saved trace is left available for normal activation.
+Queries and visible exports for an inactive filtered saved trace build a temporary projection using the current path mappings and ignore patterns. They leave the saved trace unchanged.
 
 Each search item has `index`, `raw_index`, `uid`, `file`, `resolved_path`, `line`, `col`, `method`, `origin`, `note`, `available`, `display`, `frame`, and `session`. Some fields can be absent. `index` is the position in the returned list and `raw_index` identifies the committed position at collection time. The runtime `uid` follows an occurrence through reordering and sidebar sync. Explicit source replacement assigns a fresh UID. Read `frame` and `session` as data and use the editor APIs for mutations.
 
@@ -75,9 +75,9 @@ Each search item has `index`, `raw_index`, `uid`, `file`, `resolved_path`, `line
 
 ## Parser worker
 
-`parse_async(text, callback?)` parses raw text in a headless worker launched with the current Neovim executable and calls back with `(frames, err)`. Error delivery uses `nil, err`. The result contains parser frames and the worker uses parser defaults. The session ingest pipeline applies its own configuration, source review, and activation.
+`parse_async(text, callback?)` parses raw text in a headless worker launched with the current Neovim executable and calls back with `(frames, err)`. Pass a string or `nil`. Empty strings and `nil` deliver an empty list. Other input types deliver `nil, err`. The worker and fallback resolve paths from the working directory at the time of the call. The session ingest pipeline applies its own configuration, source review, and activation.
 
-Save the returned process handle for `cancel_parse_async(handle?)`. Omit the handle to cancel the current worker. Starting a new nonempty parse replaces an in-flight worker. Cancelled and superseded workers do not call back. Empty input or a worker launch failure can return no handle, with the result still delivered through the callback. If the worker fails or its output cannot be decoded, Unwind tries the in-process parser.
+Save the returned process handle for `cancel_parse_async(handle?)`. Omit the handle to cancel the current parse, including a pending fallback. Starting a new nonempty parse replaces pending work from the previous parse. Cancelled and superseded parses skip the callback. Empty input or a worker launch failure can return no handle, with the result still delivered through the callback. If the worker cannot start, exits unexpectedly, or returns unreadable output, Unwind tries the in-process parser.
 
 ## Facade helpers and compatibility
 

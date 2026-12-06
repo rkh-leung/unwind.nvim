@@ -161,6 +161,27 @@ workflow('visible queries use the saved filter before a trace has been opened', 
   assert(state.current() == nil and #loaded.frames == 0 and loaded.raw_frames[1].raw_index == nil)
 end)
 
+workflow('interactive visible export uses the current sidebar for the active saved trace', function(root)
+  assert(vim.fn.writefile({ '-- source', 'return 1' }, root .. '/source.lua') == 0)
+  local session = large_active(root)
+  assert(sessions.save_working(session, 'Active trace', state.ensure_sessions_loaded(root), root))
+  unwind.toggle_filter()
+  assert(session.filter_enabled and #session.frames == 36)
+  local ignore_patterns = unwind.config.ignore_patterns
+  unwind.setup({ ignore_patterns = { 'source%.lua$' } })
+
+  local finish_git = delayed_git()
+  local origin = api.nvim_get_current_buf()
+  assert(unwind.export(session, { scope = 'visible' }, true) == nil)
+  finish_git()
+  wait(function()
+    return export_finished(origin)
+  end)
+  local contents = table.concat(api.nvim_buf_get_lines(0, 0, -1, false), '\n')
+  unwind.setup({ ignore_patterns = ignore_patterns })
+  assert(contents:find('Frames included: 36\n', 1, true), contents)
+end)
+
 workflow('clearing a request cancels its probe and ignores a late callback', function()
   local finish_git, cancelled
   revisions.prefetch = function(_, callback)

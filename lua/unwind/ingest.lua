@@ -105,8 +105,12 @@ end
 ---@param activate_fn fun(session: table, capture_context?: table)
 ---@return table|nil session
 function M.from_text(text, config, activate_fn, prepare)
-  if not text or text == '' then
+  if text == nil or text == '' then
     vim.notify('Unwind: Ingested text is empty.', vim.log.levels.WARN)
+    return nil
+  end
+  if type(text) ~= 'string' then
+    vim.notify('Unwind: Stacktrace text must be a string.', vim.log.levels.WARN)
     return nil
   end
   return ingest_text(text, config, activate_fn, prepare, 'input')
@@ -132,9 +136,17 @@ end
 ---@param config table
 ---@param activate_fn fun(session: table, capture_context?: table)
 function M.from_range(line1, line2, config, activate_fn, prepare)
-  line1, line2 = math.min(line1, line2), math.max(line1, line2)
   local bufnr = vim.api.nvim_get_current_buf()
-  local lines = vim.api.nvim_buf_get_lines(bufnr, line1 - 1, line2, false)
+  local last_line = vim.api.nvim_buf_line_count(bufnr)
+  local function valid_line(line)
+    return type(line) == 'number' and line % 1 == 0 and line >= 1 and line <= last_line
+  end
+  if not valid_line(line1) or not valid_line(line2) then
+    vim.notify(('Unwind: Range endpoints must be whole numbers from 1 to %d.'):format(last_line), vim.log.levels.WARN)
+    return nil
+  end
+  line1, line2 = math.min(line1, line2), math.max(line1, line2)
+  local lines = vim.api.nvim_buf_get_lines(bufnr, line1 - 1, line2, true)
   return M.from_text(table.concat(lines, '\n'), config, activate_fn, prepare)
 end
 
@@ -165,13 +177,32 @@ function M.from_selection(config, activate_fn, prepare)
   return M.from_range(s_row, e_row, config, activate_fn, prepare)
 end
 
+local function read_prefix(file, bytes)
+  local chunks = {}
+  while bytes > 0 do
+    local size = math.min(bytes, 64 * 1024)
+    local chunk, err = file:read(size)
+    if err then
+      return nil, err
+    end
+    if chunk then
+      chunks[#chunks + 1] = chunk
+    end
+    if not chunk or #chunk < size then
+      break
+    end
+    bytes = bytes - size
+  end
+  return table.concat(chunks)
+end
+
 --- Ingest stacktrace from a file path
 ---@param filepath string
 ---@param config table
 ---@param activate_fn fun(session: table, capture_context?: table)
 function M.from_file(filepath, config, activate_fn, prepare)
-  if not filepath or filepath == '' then
-    vim.notify('Unwind: File path must be specified.', vim.log.levels.ERROR)
+  if type(filepath) ~= 'string' or filepath == '' then
+    vim.notify('Unwind: File path must be a nonempty string.', vim.log.levels.ERROR)
     return
   end
 
@@ -184,7 +215,7 @@ function M.from_file(filepath, config, activate_fn, prepare)
 
   -- One extra byte distinguishes exact-size input from a truncated read.
   local limit = math.floor(config.max_input_bytes or default_max_bytes)
-  local ok, content, read_error = pcall(f.read, f, limit + 1)
+  local ok, content, read_error = pcall(read_prefix, f, limit + 1)
   f:close()
 
   if not ok or read_error then

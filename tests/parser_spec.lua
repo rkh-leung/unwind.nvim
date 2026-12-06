@@ -19,6 +19,18 @@ end
 
 local parser = require('unwind.parser')
 local collector = require('unwind.collector')
+local fixture_env = require('tests.helpers.environment')
+
+local function mutable_fixture_project()
+  local checkout = vim.fn.getcwd()
+  local root = fixture_env.create_temp_dir('parser_fixture_')
+  vim.fn.mkdir(root .. '/tests/fixtures', 'p')
+  vim.cmd.cd(vim.fn.fnameescape(root))
+  return vim.fs.normalize(vim.fn.getcwd()), function()
+    vim.cmd.cd(vim.fn.fnameescape(checkout))
+    fixture_env.cleanup_dir(root)
+  end
+end
 
 local function read_fixture(filepath)
   local f = io.open(filepath, 'r')
@@ -1155,7 +1167,7 @@ print('--> [Session Spec 3] Missing file after persistence shows red N/A without
 do
   local test_sessions = require('unwind.sessions')
   local test_sidebar = require('unwind.sidebar')
-  local test_root = vim.fs.normalize(vim.fn.getcwd())
+  local test_root, cleanup = mutable_fixture_project()
   local dummy_file = test_root .. '/tests/fixtures/session_dummy.py'
   local f = io.open(dummy_file, 'w')
   f:write("print('hello')\n")
@@ -1190,6 +1202,7 @@ do
   pcall(os.remove, storage_file)
   require('unwind.state').reset()
   unwind.clear()
+  cleanup()
 end
 
 print('--> [Session Spec 4] Frame cycling across missing and valid frames with sidebar synchronization...')
@@ -1364,7 +1377,7 @@ end
 
 print('--> [Review Regression 1] Deleted file without unloading loaded buffer becomes N/A...')
 do
-  local test_root = vim.fs.normalize(vim.fn.getcwd())
+  local test_root, cleanup = mutable_fixture_project()
   local dummy_buf_file = test_root .. '/tests/fixtures/dummy_loaded_buf.py'
   local f = io.open(dummy_buf_file, 'w')
   f:write("print('loaded')\n")
@@ -1391,6 +1404,7 @@ do
   -- Clean up buffer
   pcall(vim.api.nvim_buf_delete, b, { force = true })
   unwind.clear()
+  cleanup()
 end
 
 print('--> [Review Regression 2] Persistence save failure triggers rollback on save/rename/delete/frame-delete...')
@@ -1449,7 +1463,7 @@ end
 print('--> [Review Regression 3] Active vs non-active frame deletion visual synchronization...')
 do
   local test_sidebar = require('unwind.sidebar')
-  local test_root = vim.fs.normalize(vim.fn.getcwd())
+  local test_root, cleanup = mutable_fixture_project()
   local multiline_dummy = test_root .. '/tests/fixtures/multiline_dummy.txt'
   local f = io.open(multiline_dummy, 'w')
   f:write('line 1\nline 2\nline 3\n')
@@ -1490,8 +1504,8 @@ do
   assert_eq(cur_pos_after[1], 1, 'source window cursor synchronized to surviving frame line 1')
 
   test_sidebar.hide()
-  os.remove(multiline_dummy)
   unwind.clear()
+  cleanup()
 end
 
 print('--> [Review Regression 4] Active missing-frame highlight gets UnwindSidebarMissing...')
@@ -1619,9 +1633,8 @@ end
 
 print("--> [Review Regression 7] Recreating missing file and refreshing ('r') updates availability...")
 do
-  local test_root = vim.fs.normalize(vim.fn.getcwd())
+  local test_root, cleanup = mutable_fixture_project()
   local dynamic_file = test_root .. '/tests/fixtures/reappear.py'
-  pcall(os.remove, dynamic_file)
 
   unwind.clear()
   unwind.ingest('File "tests/fixtures/reappear.py", line 1, in f_reappear\n')
@@ -1638,6 +1651,6 @@ do
   assert_eq(s.files[1].available, true, 'file becomes available after refresh')
 
   -- Clean up
-  os.remove(dynamic_file)
   unwind.clear()
+  cleanup()
 end

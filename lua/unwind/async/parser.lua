@@ -21,22 +21,21 @@ local last_job
 
 --- Cancel any in-flight async parse job.
 ---@param handle? userdata Optional specific job handle to cancel. If omitted, cancels the last in-flight job.
----@return boolean true if a job was killed, false otherwise
+---@return boolean cancelled Whether a pending parse was cancelled
 function M.cancel(handle)
   local job = last_job
   if not job or (handle and handle ~= job.handle) then
     return false
   end
-  job.cancelled = true
   last_job = nil
-  if not job.handle:is_closing() then
+  if job.handle and not job.handle:is_closing() then
     pcall(job.handle.kill, job.handle, 'sigterm')
   end
   return true
 end
 
-local function fallback(text, cb, worker_error)
-  local ok, frames = pcall(require('unwind.parser').parse, text)
+local function fallback(text, root, cb, worker_error)
+  local ok, frames = pcall(require('unwind.parser').parse, text, { root = root })
   if ok then
     cb(frames)
   else
@@ -49,14 +48,32 @@ end
 ---@param cb fun(frames: table[]?, err: string?) Completion callback
 ---@return userdata? handle Process handle for cancellation
 function M.parse_async(text, cb)
-  if not text or text == '' then
+  if text == nil or text == '' then
     vim.schedule(function()
       cb({})
     end)
     return nil
   end
+  if type(text) ~= 'string' then
+    vim.schedule(function()
+      cb(nil, 'Stacktrace text must be a string')
+    end)
+    return nil
+  end
 
   M.cancel()
+  local root = vim.fn.getcwd()
+  local job = {}
+  last_job = job
+  local function deliver(callback)
+    vim.schedule(function()
+      if last_job ~= job then
+        return
+      end
+      last_job = nil
+      callback()
+    end)
+  end
 
   local rtp_entry = vim.fs.dirname(vim.fs.dirname(vim.fs.dirname(worker_path)))
 
@@ -67,30 +84,25 @@ function M.parse_async(text, cb)
   local stderr = uv.new_pipe(false)
   local stdin = uv.new_pipe(false)
 
-  local job = {}
   local open_outputs = 2
   local exit_code, exit_signal, read_error
   local function complete()
     if open_outputs ~= 0 or exit_code == nil then
       return
     end
-    vim.schedule(function()
-      if last_job == job then
-        last_job = nil
-      end
-      if job.cancelled or exit_signal == 15 or exit_signal == 9 then
-        return
-      end
-      if exit_code ~= 0 or read_error then
+    deliver(function()
+      if exit_code ~= 0 or exit_signal ~= 0 or read_error then
         local err = table.concat(stderr_chunks)
-        fallback(text, cb, read_error or (err ~= '' and err or ('Worker exited with code ' .. exit_code)))
+        local termination = exit_signal ~= 0 and ('Worker exited on signal ' .. exit_signal)
+          or ('Worker exited with code ' .. exit_code)
+        fallback(text, root, cb, read_error or (err ~= '' and err or termination))
         return
       end
       local ok, frames = pcall(vim.json.decode, table.concat(stdout_chunks))
       if ok and type(frames) == 'table' then
         cb(frames)
       else
-        fallback(text, cb, 'Failed to decode parser output: ' .. tostring(frames))
+        fallback(text, root, cb, 'Failed to decode parser output: ' .. tostring(frames))
       end
     end)
   end
@@ -108,7 +120,8 @@ function M.parse_async(text, cb)
     end)
   end
 
-  job.handle = uv.spawn(vim.v.progpath, {
+  local handle, spawn_error = uv.spawn(vim.v.progpath, {
+    cwd = root,
     args = {
       '--headless',
       '-u',
@@ -127,17 +140,17 @@ function M.parse_async(text, cb)
     complete()
   end)
 
-  if not job.handle then
+  job.handle = handle
+  if not handle then
     stdout:close()
     stderr:close()
     stdin:close()
-    vim.schedule(function()
-      fallback(text, cb)
+    deliver(function()
+      fallback(text, root, cb, spawn_error)
     end)
     return nil
   end
 
-  last_job = job
   drain(stdout, stdout_chunks)
   drain(stderr, stderr_chunks)
 

@@ -4,7 +4,7 @@ Build and revisit debugging sessions in Neovim. A session is an ordered list of 
 
 ## Install
 
-Unwind requires Neovim 0.10 or later. The core workflow uses Neovim and Lua. Clipboard import uses Neovim's `+` register, and Tree-sitter location lookup and fuzzy picker integrations use the parsers and plugins you have installed.
+Unwind requires Neovim 0.10 or later. Linux and macOS are the primary support platforms. The test suite targets stable Neovim 0.12.6, with Linux in GitHub Actions and macOS tested locally only. The core workflow uses Neovim and Lua. Clipboard import uses Neovim's `+` register, and Tree-sitter location lookup and fuzzy picker integrations use the parsers and plugins you have installed.
 
 The optional walkthrough chat uses a signed-in Codex CLI on `PATH`. Attachments and external MCP hosting also require `python3` (3.8 or later). See the [MCP reference](doc/mcp.md) for host setup and the tested CLI version.
 
@@ -282,7 +282,7 @@ end)
 -- To cancel an in-flight job, call unwind.cancel_parse_async(job).
 ```
 
-Starting a new worker cancels the previous job. The worker uses `nvim` from `PATH` and can fall back to parsing in-process.
+Starting a new nonempty parse cancels the previous job. The worker uses the running Neovim executable. If the worker fails, Unwind can fall back to parsing in-process.
 
 Use `on_event(event, callback)` for `session_created`, `session_activated`, `session_changed`, and `session_deleted`. The callback receives the session. `session_changed` fires after a successful mutation and any required disk write. The visible frames, file groups, and active selection are ready when listeners run. Editor redraw and source navigation can follow the callback. Pass the returned listener ID to `off_event(event, id)` to unsubscribe. The `unwind.hooks` module also provides named resolver, UI component, and exporter registries for integrations that retrieve and invoke their own extensions.
 

@@ -12,6 +12,7 @@ export XDG_DATA_HOME="${TEMP_ISOLATED_DIR}/data"
 export XDG_CONFIG_HOME="${TEMP_ISOLATED_DIR}/config"
 export XDG_CACHE_HOME="${TEMP_ISOLATED_DIR}/cache"
 export NVIM_LOG_FILE="${TEMP_ISOLATED_DIR}/nvim.log"
+unset UNWIND_COMMAND_CASE
 
 mkdir -p "${XDG_STATE_HOME}" "${XDG_DATA_HOME}" "${XDG_CONFIG_HOME}" "${XDG_CACHE_HOME}"
 
@@ -33,28 +34,29 @@ TOTAL=0
 PASSED=0
 
 # Discover all test files under tests/ ending in _spec.lua
-TEST_FILES=$(git -c core.fsmonitor=false ls-files --cached --others --exclude-standard 'tests/*_spec.lua' 'tests/**/*_spec.lua' | sort -u)
+TEST_FILES="${TEMP_ISOLATED_DIR}/specs"
+git -c core.fsmonitor=false ls-files -z --cached --others --deduplicate --exclude-standard \
+  'tests/*_spec.lua' 'tests/**/*_spec.lua' > "${TEST_FILES}"
 
-for test_file in ${TEST_FILES}; do
+while IFS= read -r -d '' test_file; do
   TOTAL=$((TOTAL + 1))
   echo ""
   echo "--- Running: ${test_file} ---"
-  # Use lua script wrapper to ensure assertion failures or Lua errors exit Neovim with :cquit 1
-  if nvim --headless -u NONE -i NONE -n -c "set rtp+=." -c "lua local ok, err = pcall(dofile, '${test_file}'); if not ok then print('ERROR: ' .. tostring(err)); vim.cmd('cquit 1') else vim.cmd('qa!') end"; then
+  if nvim --headless -u NONE -i NONE -n --cmd 'set runtimepath^=.' -l scripts/run-spec.lua "${test_file}"; then
     echo "PASS: ${test_file}"
     PASSED=$((PASSED + 1))
   else
     echo "FAIL: ${test_file}" >&2
     FAILED=$((FAILED + 1))
   fi
-done
+done < "${TEST_FILES}"
 
 echo ""
 echo "=========================================================="
 echo "Summary: ${PASSED}/${TOTAL} suites passed (${FAILED} failed)"
 echo "=========================================================="
 
-if [ "${FAILED}" -ne 0 ]; then
+if [ "${TOTAL}" -eq 0 ] || [ "${FAILED}" -ne 0 ]; then
   exit 1
 fi
 exit 0

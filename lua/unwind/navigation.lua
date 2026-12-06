@@ -7,6 +7,7 @@ local decorator = require('unwind.decorator')
 local ui = require('unwind.ui')
 local git = require('unwind.git')
 local revisions = require('unwind.revisions')
+local state = require('unwind.state')
 
 local function get_sidebar()
   return require('unwind.sidebar')
@@ -34,14 +35,12 @@ local function finish_jump(session, index, frame, bufnr, line)
 end
 
 local function open_frame(session, frame, index)
+  local active = state.current()
   local review = index and 'Use :UnwindLocation to review it.' or 'Show the frame in the sidebar to review it.'
-  local ctx
-  if frame.checkout or frame.source_anchor or frame.original_location then
-    ctx = git.context()
-    ctx.source_only = true
-  end
+  local ctx = git.context()
+  ctx.source_only = true
   local target = source.review(session, frame, ctx)
-  if ctx and target.status and revisions.update_status(session, frame, target.status) then
+  if target.status and revisions.update_status(session, frame, target.status) then
     get_sidebar().render(session)
   end
   local file = source.file_group(session, frame)
@@ -58,6 +57,9 @@ local function open_frame(session, frame, index)
 
   ui.ensure_source_window()
   get_sidebar().ensure_source_window()
+  if state.current() ~= active then
+    return false
+  end
 
   local current = vim.api.nvim_get_current_buf()
   local ok, err = true, nil
@@ -68,6 +70,9 @@ local function open_frame(session, frame, index)
   elseif target.path ~= vim.fs.normalize(vim.api.nvim_buf_get_name(current)) then
     ok, err = pcall(vim.cmd.edit, vim.fn.fnameescape(target.path))
   end
+  if state.current() ~= active then
+    return false
+  end
   if not ok then
     vim.notify('Unwind: Could not open file ' .. tostring(frame.file) .. ': ' .. tostring(err), vim.log.levels.ERROR)
     finish_jump(session, index, frame)
@@ -75,11 +80,13 @@ local function open_frame(session, frame, index)
   end
 
   local bufnr = vim.api.nvim_get_current_buf()
-  if
-    ctx
-    and (frame.original_location or (target.status and target.status.source_path))
-    and source.buffer_outdated(target.path, ctx, {})
-  then
+  local name = vim.api.nvim_buf_get_name(bufnr)
+  if name == '' or git.cached_path(name, ctx) ~= target.path then
+    finish_jump(session, index, frame)
+    vim.notify('Unwind: The editor redirected the source jump.', vim.log.levels.WARN)
+    return false
+  end
+  if source.buffer_outdated(target.path, ctx, {}) then
     finish_jump(session, index, frame)
     vim.notify('Unwind: Reload the source buffer before jumping to the recorded line.', vim.log.levels.WARN)
     return false
@@ -127,7 +134,9 @@ function M.jump_to_frame(session, idx)
     idx = #session.frames
   end
 
-  return true, open_frame(session, session.frames[idx], idx)
+  local active = state.current()
+  local opened = open_frame(session, session.frames[idx], idx)
+  return state.current() == active, opened
 end
 
 --- Open a committed frame outside the visible projection.
