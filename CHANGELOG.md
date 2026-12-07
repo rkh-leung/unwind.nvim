@@ -4,6 +4,7 @@ All notable changes to `unwind.nvim` are documented in this file.
 
 ## [Unreleased]
 
+- Use `:Unwind` for pasted traces, `:Unwind {file}` for files, and `:UnwindSearch[!]` for frame search. The `:UnwindInput`, `:UnwindFile`, and `:UnwindFind[!]` aliases were removed.
 - Preserve existing global mappings during setup and restore individual defaults with `true`. Validate configuration limits and round excerpt lengths down to whole lines.
 - Respect session switches made by lifecycle listeners during import and walkthrough opening. Support interactive exports of explicitly supplied inactive sessions.
 - Drain parser worker output before delivering results, suppress cancelled callbacks, and return a retryable save error if the state directory cannot be created.

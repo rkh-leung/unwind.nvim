@@ -46,6 +46,116 @@ local function pending_annotation(frame, session)
   return assert(submit)
 end
 
+workflow('the bundled call trace flags declarations that moved before import', function(root)
+  local sidebar = require('unwind.sidebar')
+  local fixture = cwd .. '/doc/unwind_call_trace.txt'
+  local rows = vim.fn.readfile(fixture)
+  local coordinates = {}
+  for _, row in ipairs(rows) do
+    local name, line = row:match('^%s+at ([%w_]+) %(lua/unwind/init%.lua:(%d+):1%)$')
+    if name and not coordinates[name] then
+      coordinates[name] = tonumber(line)
+    end
+  end
+
+  -- Reproduce the drift independently of further edits to the plugin itself.
+  local path = root .. '/lua/unwind/init.lua'
+  vim.fn.mkdir(vim.fs.dirname(path), 'p')
+  local lines = {}
+  local function write_source(shift)
+    local last = math.max(coordinates.ingest_clipboard, coordinates.prepare_import) + shift + 2
+    for i = 1, last do
+      lines[i] = '-- padding'
+    end
+    lines[coordinates.ingest_clipboard + shift] = 'local function ingest_clipboard() end'
+    lines[coordinates.prepare_import + shift] = 'local function prepare_import() end'
+    assert(vim.fn.writefile(lines, path) == 0)
+  end
+  write_source(4)
+
+  vim.cmd.Unwind(fixture)
+  assert(vim.wait(5000, function()
+    return state.current() and sidebar.is_open()
+  end), 'the bundled trace should open')
+  local session = state.current()
+  local buf = trace.get()
+  local win = assert(sidebar.get_sidebar_win())
+  local ns = assert(api.nvim_get_namespaces().unwind_sidebar)
+  local function has_error_label(index, row)
+    local _, start_col = row:find('^%^%d+ ')
+    local marks = api.nvim_buf_get_extmarks(buf, ns, { index - 1, 0 }, { index - 1, -1 }, { details = true })
+    return vim.iter(marks):any(function(mark)
+      return mark[3] == start_col and mark[4].end_col == start_col + #'Stale' and mark[4].hl_group == 'DiagnosticError'
+    end)
+  end
+  local function check_frame(index, name, stale)
+    local frame = session.frames[index]
+    assert(frame.method == name and frame.line == coordinates[name])
+    local selected, jumped = unwind.jump_to_frame(index)
+    assert(selected and session.active_index == index and jumped == not stale)
+    local row = api.nvim_buf_get_lines(buf, index - 1, index, false)[1]
+    assert(row:match(':' .. frame.line .. '$'), row)
+    assert((row:match('^%^%d+ Stale ') ~= nil) == stale, row)
+    assert(has_error_label(index, row) == stale, 'the row must highlight exactly the stale label')
+  end
+  check_frame(2, 'ingest_clipboard', true)
+  check_frame(3, 'prepare_import', true)
+  assert(not session.frames[2].source_anchor, 'the unrelated line should not become the recorded source')
+
+  api.nvim_win_set_width(win, 18)
+  api.nvim_exec_autocmds('WinResized', {})
+  assert(api.nvim_win_get_width(win) == 18)
+  check_frame(2, 'ingest_clipboard', true)
+  check_frame(3, 'prepare_import', true)
+
+  write_source(0)
+  unwind.refresh_availability()
+  check_frame(2, 'ingest_clipboard', false)
+  check_frame(3, 'prepare_import', false)
+end)
+
+workflow('Raygun coordinates and fingerprints work without a language parser', function(root)
+  local checkout = root .. '/src/Controllers/CheckoutController.cs'
+  local payment = root .. '/src/Services/PaymentService.cs'
+  vim.fn.mkdir(vim.fs.dirname(checkout), 'p')
+  vim.fn.mkdir(vim.fs.dirname(payment), 'p')
+  local lines = { 'class CheckoutController {' }
+  for i = 2, 103 do
+    lines[i] = '// padding'
+  end
+  lines[104] = 'void ProcessPayment(OrderRequest request) {}'
+  lines[105] = '}'
+  assert(vim.fn.writefile(lines, checkout) == 0)
+  assert(vim.fn.writefile({ 'class PaymentService {}' }, payment) == 0)
+
+  local get_parser = vim.treesitter.get_string_parser
+  vim.treesitter.get_string_parser = function()
+    error('No language parser installed')
+  end
+  local ok, session = pcall(unwind.ingest_file, cwd .. '/tests/fixtures/raygun_sample.txt')
+  vim.treesitter.get_string_parser = get_parser
+  assert(ok and session)
+  local frames = session.frames
+  assert(frames[1].line == 104 and frames[1].source_anchor and not frames[1].method_anchor)
+  assert(frames[2].line == 42 and frames[2].location_status.stale)
+  assert(select(2, unwind.jump_to_frame(1)))
+
+  lines[104] = 'void ProcessPayment(OrderRequest request) { throw new Exception(); }'
+  assert(vim.fn.writefile(lines, checkout) == 0)
+  local selected, opened = unwind.jump_to_frame(1)
+  assert(selected and not opened and frames[1].location_status.stale)
+  local row = api.nvim_buf_get_lines(trace.get(), 0, 1, false)[1]
+  assert(row:match('^%^%d+ Stale '), row)
+end)
+
+workflow('qualified method signatures can reveal a stale imported coordinate', function(root)
+  local lines = { 'local function other() end', 'local function process() end' }
+  assert(vim.fn.writefile(lines, root .. '/source.lua') == 0)
+  local session = assert(unwind.ingest('at Service.process(Request request) in source.lua:line 1'))
+  assert(session.frames[1].location_status.stale)
+  assert(not session.frames[1].source_anchor)
+end)
+
 workflow('a delayed annotation follows the same occurrence through staged sync', function()
   local session = assert(unwind.ingest('source.lua:2\nsource.lua:2\nsource.lua:3'))
   unwind.jump_to_frame(2)

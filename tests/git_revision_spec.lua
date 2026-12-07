@@ -82,7 +82,7 @@ write(workspace, 'trace.txt', {
   '  File "../sibling/sibling.lua", line 1, in other_repo',
   '  File "../sibling/later.lua", line 1, in later',
 })
-vim.cmd.UnwindFile(trace_file)
+vim.cmd.Unwind(trace_file)
 local session = assert(state.current())
 local captured = session.raw_frames
 
@@ -182,7 +182,7 @@ assert(captured[9].checkout.override.branch == 'same-sha')
 -- Review and export may query the live checkout once per repository.
 local real_system, calls = vim.system, {}
 vim.system = function(args, ...)
-  if args[1] == 'git' then
+  if args[1] == 'git' and args[8] == 'rev-parse' then
     table.insert(calls, args)
   end
   return real_system(args, ...)
@@ -261,14 +261,8 @@ local staged = captured[#captured]
 assert(staged.origin == 'manual' and staged.checkout.override.sha == rebased)
 assert(sessions.load(root)[1].raw_frames[#captured].checkout.override.sha == rebased)
 
-print('--> Revisions may be supplied by the user, and Git failures leave sessions usable')
-local supplied = string.rep('d', 40)
-vim.cmd.UnwindRuntimeRevision(supplied)
-assert(sessions.load(root)[1].runtime_sha == supplied)
-vim.cmd.UnwindRuntimeRevision('bad123')
-assert(sessions.load(root)[1].runtime_sha == supplied)
-vim.cmd.UnwindRuntimeRevision()
-assert(not sessions.load(root)[1].runtime_sha)
+print('--> Git failures leave sessions with a recorded runtime revision usable')
+assert(sessions.load(root)[1].runtime_sha == runtime)
 
 local old_path = vim.env.PATH
 vim.env.PATH = workspace
@@ -312,6 +306,77 @@ unwind.activate_session(legacy)
 vim.cmd.UnwindRefresh()
 assert(not legacy.checkout_revisions and not legacy.raw_frames[1].checkout)
 has(report('full'), 'Primary checkout at capture: unknown')
+
+print('--> Raygun frames compare local source with the runtime commit without a language parser')
+unwind.clear()
+local deployed = workspace .. '/raygun'
+local relative = 'src/Controllers/CheckoutController.cs'
+local service = 'src/Services/PaymentService.cs'
+vim.fn.mkdir(vim.fs.dirname(deployed .. '/' .. relative), 'p')
+vim.fn.mkdir(vim.fs.dirname(deployed .. '/' .. service), 'p')
+git(deployed, 'init', '--initial-branch=main')
+local lines = { 'class CheckoutController {' }
+for i = 2, 103 do
+  lines[i] = '// padding'
+end
+lines[104], lines[105], lines[106] = 'void ProcessPayment(OrderRequest request) {', '}', '}'
+write(deployed, relative, lines)
+local service_lines = {}
+for i = 1, 42 do
+  service_lines[i] = '// unchanged service source'
+end
+write(deployed, service, service_lines)
+local runtime_commit = commit(deployed, 'Deployed checkout handler')
+lines[104] = 'void ProcessPayment(OrderRequest request) { CheckPayment(request);'
+write(deployed, relative, lines)
+commit(deployed, 'Change the handler before trace import')
+vim.cmd.cd(deployed)
+
+local fixture = vim.fn.readfile(original_dir .. '/tests/fixtures/raygun_sample.txt')
+local input = table.concat({ fixture[2], (fixture[2]:gsub('line 104$', 'line 105')), fixture[3] }, '\n')
+local old_parser = vim.treesitter.get_string_parser
+vim.treesitter.get_string_parser = function()
+  error('No language parser installed')
+end
+calls = {}
+vim.system = function(args, ...)
+  if args[5] == 'cat-file' then
+    calls[#calls + 1] = args
+  end
+  return real_system(args, ...)
+end
+local with_runtime = assert(unwind.ingest('Runtime revision: ' .. runtime_commit .. '\n' .. input))
+local changed, unchanged = unpack(with_runtime.frames)
+assert(changed.line == 104 and changed.location_status.stale and not changed.source_anchor)
+has(changed.location_status.reason, 'differs from the runtime revision')
+assert(unchanged.line == 105 and not unchanged.location_status.stale)
+assert(not with_runtime.frames[3].location_status.stale)
+assert(with_runtime.stale_locations == 1 and #calls == 2, 'batch commit metadata and both files')
+assert(calls[1][6] == '--batch-check' and calls[2][6] == '--batch')
+local raygun_selected, jumped = unwind.jump_to_frame(1)
+assert(raygun_selected and not jumped)
+assert(select(2, unwind.jump_to_frame(2)))
+sidebar.open(with_runtime)
+local row = api.nvim_buf_get_lines(require('unwind.buffer').get(), 0, 1, false)[1]
+assert(row:match('^%^%d+ Stale '), row)
+assert(sessions.save_working(with_runtime, 'Raygun trace', state.ensure_sessions_loaded(deployed), deployed))
+
+calls = {}
+local unavailable_runtime = assert(unwind.ingest('Runtime revision: ' .. runtime .. '\n' .. input))
+assert(unavailable_runtime.raw_frames[1].source_anchor and unavailable_runtime.stale_locations == 0)
+assert(#calls > 0 and vim.iter(calls):all(function(args)
+  return args[6] == '--batch-check' or args[6] == '-t'
+end), 'a missing runtime commit never requests blob contents')
+
+calls = {}
+local without_runtime = assert(unwind.ingest(input))
+vim.system = real_system
+assert(#calls == 0, 'inputs without a runtime SHA make no historical Git requests')
+assert(not without_runtime.runtime_sha and not without_runtime.frames[1].location_status.stale)
+local reopened = assert(sessions.load(deployed)[1])
+unwind.activate_session(reopened)
+assert(reopened.runtime_sha == runtime_commit and reopened.frames[1].location_status.stale)
+vim.treesitter.get_string_parser = old_parser
 
 unwind.clear()
 vim.cmd.cd(vim.fn.fnameescape(original_dir))

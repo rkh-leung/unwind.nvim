@@ -128,7 +128,7 @@ assert(#sessions.load(shared) == 2)
 
 local stale_copy = sessions.load(shared)[1]
 assert(sessions.set_note(current[1], 'Latest note', current))
-assert(not sessions.set_runtime_revision(stale_copy, string.rep('a', 40), current))
+assert(not sessions.set_note(stale_copy, 'Out-of-date note', current))
 assert(sessions.load(shared)[1].note == 'Latest note')
 
 print('--> A live writer holds the lock and a later save recovers it after the writer exits abruptly')

@@ -274,7 +274,7 @@ local function git_workloads()
   vim.cmd.cd(vim.fn.fnameescape(root))
   workload('Import file and open trace with 120 tracked sources', function()
     local interaction = timing.observe(function()
-      vim.cmd.UnwindFile(trace_path)
+      vim.cmd.Unwind(trace_path)
     end, state.current)
     return state.current(), interaction
   end, function(session)

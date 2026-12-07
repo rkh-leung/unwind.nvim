@@ -67,7 +67,7 @@ vim.fn.writefile({
 }, root .. '/trace.txt')
 
 print('--> Imported and manually added frames reach the full export command in committed order')
-vim.cmd.UnwindFile(root .. '/trace.txt')
+vim.cmd.Unwind(root .. '/trace.txt')
 local first = assert(state.current())
 assert(#first.raw_frames == 4 and #first.frames == 3, 'imported vendor frame is hidden in the sidebar')
 vim.cmd('UnwindAdd 3')
@@ -77,7 +77,7 @@ print('--> A working note survives saving, reloading, and switching sessions thr
 local first_note = 'Symptom on first request.\n\nExpected café to load.\n\n### Frame 1\n```'
 local note_buf = open_note('')
 set_editor_lines(vim.split(first_note, '\n', { plain = true }))
-vim.cmd.UnwindInput()
+vim.cmd.Unwind()
 assert(
   vim.api.nvim_get_current_buf() == note_buf and current_text() == first_note,
   'opening paste does not discard the draft'
@@ -155,9 +155,10 @@ local reloaded = sessions.load(first.root)
 assert(reopened.note == nil and reloaded[1].note == nil, 'saving blank text clears the note')
 assert(reloaded[2].note == 'Second trace only.', 'the other saved note is unaffected')
 local cached = state.ensure_sessions_loaded(first.root)
-assert(sessions.set_runtime_revision(reloaded[1], string.rep('a', 40), cached))
+local frame_note = 'Note from an independently loaded session'
+assert(sessions.set_frame_note(reloaded[1], 1, frame_note, cached))
 assert(
-  cached[1] == reloaded[1] and sessions.load(first.root)[1].runtime_sha == string.rep('a', 40),
+  cached[1] == reloaded[1] and sessions.load(first.root)[1].raw_frames[1].note == frame_note,
   'mutating an independently loaded saved session updates disk and the project cache'
 )
 for _, mode in ipairs({ 'full', 'compact' }) do

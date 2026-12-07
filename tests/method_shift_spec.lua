@@ -224,7 +224,7 @@ vim.cmd.UnwindRefresh()
 local status = session.raw_frames[1].location_status
 assert(status.stale and not status.line)
 has(status.reason, 'recorded method changed')
-has(lines(trace_buf), ':4!')
+has(lines(trace_buf), 'Stale ')
 local duplicate = vim.list_extend(vim.deepcopy(changed), method)
 write(duplicate)
 vim.cmd.UnwindRefresh()

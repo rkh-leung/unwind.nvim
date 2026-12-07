@@ -40,6 +40,12 @@ local function identity(lang, node, text)
   return table.concat(parts, '\n')
 end
 
+local function short_name(name)
+  local declaration = name:match('^[^\n]+') or ''
+  local leaf = declaration:match('[^.:#+]+$')
+  return leaf and leaf:match('^[%a_][%w_]*$')
+end
+
 local function source_index(file, ctx, from_buffer)
   local buf = from_buffer and ctx.buffers[file]
   local key = file .. '\0' .. (buf or 'disk')
@@ -103,15 +109,19 @@ local function source_index(file, ctx, from_buffer)
       end
     end
   end
-  local by_name = {}
+  local by_name, by_short_name = {}, {}
   for _, method in ipairs(methods) do
     if by_name[method.name] == nil then
       by_name[method.name] = method
     else
       by_name[method.name] = false
     end
+    local name = short_name(method.name)
+    if name then
+      by_short_name[name] = by_short_name[name] == nil and method or false
+    end
   end
-  local index = { methods = methods, by_name = by_name, text = text }
+  local index = { methods = methods, by_name = by_name, by_short_name = by_short_name, text = text }
   ctx.method_indexes[key] = index
   return index
 end
@@ -122,6 +132,28 @@ local function contains(method, row, col)
     and (row ~= method.last or method.end_col > 0)
     and (not col or row > method.row or col >= method.col)
     and (not col or row < method.last or col < method.end_col)
+end
+
+function M.trace_name(frame)
+  if frame.origin ~= 'stacktrace' then
+    return
+  end
+  local name = vim.trim((frame.method or ''):gsub('^async%s+', ''):gsub('%b()$', ''))
+  if name:match('^[%a_][%w_.$:#+]*$') then
+    return short_name(name)
+  end
+end
+
+-- A plain trace has no source snapshot. A unique declaration elsewhere in the
+-- same file can still show that its recorded coordinate needs review.
+function M.trace_mismatch(file, frame, ctx, from_buffer)
+  local name = M.trace_name(frame)
+  if not name or (frame.method_anchor and short_name(frame.method_anchor.name) == name) then
+    return false
+  end
+  local index = source_index(file, ctx, from_buffer)
+  local candidate = index and index.by_short_name[name]
+  return candidate and not contains(candidate, (frame.line or 1) - 1) or false
 end
 
 local function fingerprint(index, method)

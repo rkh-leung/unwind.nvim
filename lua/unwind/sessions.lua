@@ -173,6 +173,7 @@ function M.prepare_create(opts, ctx, checkpoint)
 
   ctx = ctx or git.context()
   revisions.capture_primary(session, ctx)
+  revisions.prefetch_runtime(session, ctx, checkpoint)
   for _, frame in ipairs(raw_frames) do
     if checkpoint then
       checkpoint()
@@ -343,16 +344,6 @@ function M.set_filter(session, enabled, session_list, config)
       s.filter_enabled = previous
     end
   end, session_list, { config = config, match_coordinates = true })
-end
-
-function M.set_runtime_revision(session, sha, session_list)
-  local previous = session.runtime_sha
-  return mutate(session, function(s)
-    s.runtime_sha = sha
-    return function()
-      s.runtime_sha = previous
-    end
-  end, session_list)
 end
 
 --- Update the session note, preserving paragraph breaks and treating blank text as a clear.

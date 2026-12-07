@@ -62,7 +62,7 @@ end
 --- Callers decide how to present a pending line update or an unavailable target.
 function M.review(session, frame, ctx)
   local status = frame.location_status
-  if ctx and (frame.checkout or frame.source_anchor) then
+  if ctx and revisions.can_check(frame) then
     status = revisions.check(session, frame, ctx)
   end
   local path = M.path_for(session, frame, status)

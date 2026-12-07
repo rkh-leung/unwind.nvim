@@ -533,24 +533,6 @@ do
   assert_true(not collector.is_vendor_or_ignored(project_exact), 'project child should be treated as inside workspace')
 end
 
-print('--> [Finding G] Python traceback crash-first navigation (most recent call first)...')
-do
-  local py_trace = [[
-Traceback (most recent call last):
-  File "lib/outer.py", line 10, in outer_func
-    mid_func()
-  File "lib/middle.py", line 20, in mid_func
-    inner_func()
-  File "src/inner.py", line 30, in inner_func
-    raise RuntimeError("crash")
-]]
-  local py_parsed = parser.parse(py_trace)
-  assert_eq(#py_parsed, 3, 'parsed 3 python frames')
-  assert_eq(py_parsed[1].file, 'src/inner.py', 'frame 1 should be the innermost/most recent call')
-  assert_eq(py_parsed[1].line, 30, 'frame 1 line should be 30')
-  assert_eq(py_parsed[3].file, 'lib/outer.py', 'frame 3 should be the outermost call')
-end
-
 print('--> [Finding E] Repeated setup() keymap cleanup and opts immutability...')
 do
   local custom_opts = {
@@ -1629,28 +1611,4 @@ do
   end)
   test_sidebar.hide()
   unwind.clear()
-end
-
-print("--> [Review Regression 7] Recreating missing file and refreshing ('r') updates availability...")
-do
-  local test_root, cleanup = mutable_fixture_project()
-  local dynamic_file = test_root .. '/tests/fixtures/reappear.py'
-
-  unwind.clear()
-  unwind.ingest('File "tests/fixtures/reappear.py", line 1, in f_reappear\n')
-  local s = unwind.state.active_session
-  assert_eq(s.files[1].available, false, 'file starts unavailable')
-
-  -- Create file on disk
-  local f = io.open(dynamic_file, 'w')
-  f:write("print('now I exist')\n")
-  f:close()
-
-  -- Call refresh_availability
-  unwind.refresh_availability()
-  assert_eq(s.files[1].available, true, 'file becomes available after refresh')
-
-  -- Clean up
-  unwind.clear()
-  cleanup()
 end

@@ -429,12 +429,15 @@ function M.ingest(text, interactive)
   end
   local was_sidebar_open = sidebar.is_open()
   local is_current = same_active_session(original)
-  return ingest.from_text(text, M.config, function(sess)
+  return ingest.from_text(text, M.config, function(sess, capture_context)
     if not is_current() or not trace.allow_session_update(original) then
       return false
     end
     state.set_current(sess)
     M.rebuild_derived(sess)
+    if sess.runtime_sha then
+      revisions.refresh(sess, capture_context)
+    end
     if was_sidebar_open then
       sidebar.open(sess)
     else
@@ -1254,25 +1257,6 @@ function M.replace_location(index)
     return
   end
   M.replace_frame_in_session(session, index or session.active_index)
-end
-
-function M.set_runtime_revision(text)
-  local session = state.current()
-  if not session then
-    vim.notify('Unwind: No active session.', vim.log.levels.WARN)
-    return
-  end
-  local sha = git.sha(text)
-  if text ~= '' and not sha then
-    vim.notify('Unwind: Enter a full Git commit SHA.', vim.log.levels.WARN)
-    return
-  end
-  local ok, err = sessions.set_runtime_revision(session, sha, state.ensure_sessions_loaded(session.root))
-  if not ok then
-    vim.notify('Unwind: ' .. err, vim.log.levels.ERROR)
-  else
-    vim.notify('Unwind: Runtime revision ' .. (sha and ('set to ' .. sha) or 'cleared') .. '.', vim.log.levels.INFO)
-  end
 end
 
 --- Get normalized frame items for active or given session

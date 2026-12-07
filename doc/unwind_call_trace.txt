@@ -1,6 +1,6 @@
 # Unwind call trace
-# Captured with headless Neovim 0.12.6. Source coordinates are maintained for this checkout.
-# Run from this checkout with Unwind installed and use :UnwindFile doc/unwind_call_trace.txt.
+# Captured with headless Neovim 0.12.6. Source coordinates refer to the recorded checkout.
+# Run from this checkout with Unwind installed and use :Unwind doc/unwind_call_trace.txt.
 # Use ]u and [u to step through observed function entries. Section comments are ignored on import.
 # The first observed entry for each selected function is listed per phase. Repeated calls and low-level helpers are omitted.
 # Entries are in first-seen order within each phase. They are source definition lines, including for scheduled work.
@@ -167,6 +167,7 @@
 # Observed: The local stdio server paged the approved metadata and accepted a proposal. Neovim opened the draft and then removed the exchange.
 
 # Threshold-sized file import and asynchronous publication
+# This capture used the file import alias available at the time.
     at UnwindFile (plugin/unwind.lua:22:1)
     at ingest_file (lua/unwind/init.lua:557:1)
     at prepare_import (lua/unwind/init.lua:365:1)

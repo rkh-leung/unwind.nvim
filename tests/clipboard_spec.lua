@@ -36,6 +36,7 @@ state.set_root(test_root)
 print('--> [Clipboard Spec 1] Clipboard creates a NEW unnamed transient session...')
 do
   unwind.clear()
+  assert_true(not sidebar.is_open(), 'clipboard starts with the sidebar closed')
   vim.fn.setreg('+', 'File "test_clip_1.py", line 10, in fn1\n')
   local s1 = unwind.ingest_clipboard()
   assert_true(s1 ~= nil, 's1 was created from clipboard')
@@ -43,6 +44,7 @@ do
   assert_true(s1.transient, 's1 is transient')
   assert_eq(#s1.raw_frames, 1, 's1 has 1 raw frame')
   assert_eq(unwind.state.active_session.id, s1.id, 's1 is active')
+  assert_true(sidebar.is_open(), 'clipboard import opens the sidebar')
 
   -- Run again with different clipboard content
   vim.fn.setreg('+', 'File "test_clip_2.py", line 20, in fn2\n')

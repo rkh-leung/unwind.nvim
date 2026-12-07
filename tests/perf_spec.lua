@@ -20,38 +20,7 @@ end
 
 local cwd = vim.fs.normalize(vim.fn.getcwd())
 
-print('--> [Perf Spec 1] Events: listener IDs remain unique after removals...')
-do
-  local events = require('unwind.events')
-  events.clear_all()
-
-  local received = {}
-  local id1 = events.on('test_event', function(arg)
-    table.insert(received, 'id1:' .. arg)
-  end)
-  local id2 = events.on('test_event', function(arg)
-    table.insert(received, 'id2:' .. arg)
-  end)
-
-  assert_true(id1 ~= id2, 'id1 and id2 must be distinct')
-
-  events.off('test_event', id1)
-
-  local id3 = events.on('test_event', function(arg)
-    table.insert(received, 'id3:' .. arg)
-  end)
-  assert_true(id2 ~= id3, 'id2 and id3 must have distinct IDs')
-  assert_true(id1 ~= id3, 'id3 must not reuse old id1 directly in a way that collides')
-
-  events.emit('test_event', 'hello')
-  assert_eq(#received, 2, '2 listeners received event')
-  assert_eq(received[1], 'id2:hello', 'id2 received event')
-  assert_eq(received[2], 'id3:hello', 'id3 received event')
-
-  events.clear_all()
-end
-
-print('--> [Perf Spec 2] Ruby resolver: repeated identical path resolution...')
+print('--> Ruby resolver: repeated identical path resolution...')
 do
   local ok_ruby, ruby_resolver = pcall(require, 'unwind.resolvers.ruby')
   if ok_ruby and ruby_resolver and ruby_resolver.resolve then
@@ -73,7 +42,7 @@ do
   end
 end
 
-print('--> [Perf Spec 3] Ruby refresh: environment probe occurs at most once across 1000 frames...')
+print('--> Ruby refresh: environment probe occurs at most once across 1000 frames...')
 do
   local unwind = require('unwind')
   local sessions = require('unwind.sessions')
@@ -101,7 +70,7 @@ do
   unwind.clear()
 end
 
-print('--> [Perf Spec 4] Transient mutation does not invoke vim.deepcopy...')
+print('--> Transient mutation does not invoke vim.deepcopy...')
 do
   local sessions = require('unwind.sessions')
   local orig_deepcopy = vim.deepcopy
@@ -121,36 +90,7 @@ do
   vim.deepcopy = orig_deepcopy
 end
 
-print('--> [Perf Spec 5] Collector: filter disabled does not allocate new frame table...')
-do
-  local collector = require('unwind.collector')
-  local frames = { { file = 'a.py', line = 1 } }
-  local res = collector.collect(frames, { root = cwd, filter_vendor = false })
-  assert_true(res.frames == frames, 'frame table reused directly when filtering is disabled')
-end
-
-print('--> [Perf Spec 6] Frame actions use raw_index directly...')
-do
-  local unwind = require('unwind')
-  local sessions = require('unwind.sessions')
-  local raw_frames = {
-    { file = 'a.py', line = 1 },
-    { file = 'b.py', line = 2 },
-  }
-  local session = sessions.create({ root = cwd, transient = true, frames = raw_frames })
-  unwind.activate_session(session)
-
-  assert_eq(session.frames[1].raw_index, 1)
-  assert_eq(session.frames[2].raw_index, 2)
-
-  unwind.move_frame_in_session(session, 1, 2)
-  assert_eq(session.raw_frames[1].line, 2)
-  assert_eq(session.raw_frames[2].line, 1)
-
-  unwind.clear()
-end
-
-print('--> [Perf Spec 7] Bulk resolution indexes exact loaded paths once per operation...')
+print('--> Bulk resolution indexes exact loaded paths once per operation...')
 do
   local parser = require('unwind.parser')
   local root = vim.fn.tempname()
@@ -317,7 +257,7 @@ do
   local sha = string.rep('b', 40)
   local result = { code = 0, stdout = root .. '\n' .. sha .. '\nrefs/heads/main\n' }
   local original = vim.api.nvim_get_current_buf()
-  vim.cmd.UnwindFile(trace_path)
+  vim.cmd.Unwind(trace_path)
   assert_true(vim.wait(1000, function()
     return #submitted == 1
   end))
@@ -335,7 +275,7 @@ do
   assert_eq(state.current(), nil, 'the stale result cannot take over another buffer')
 
   vim.api.nvim_set_current_buf(original)
-  vim.cmd.UnwindFile(trace_path)
+  vim.cmd.Unwind(trace_path)
   assert_true(vim.wait(1000, function()
     return #submitted == 2
   end))

@@ -18,11 +18,6 @@ local function assert_true(val, msg)
 end
 
 local test_env = require('tests.helpers.environment')
-test_env.setup_test_clipboard()
-
--- Verify that setting and reading the + register round-trips expected text
-vim.fn.setreg('+', 'test_ingestion_clipboard_roundtrip\n')
-assert_eq(vim.fn.getreg('+'), 'test_ingestion_clipboard_roundtrip\n', 'clipboard provider round-trip verified')
 
 local unwind = require('unwind')
 local sidebar = require('unwind.sidebar')
@@ -69,18 +64,6 @@ do
 
   unwind.ingest(sample_trace)
   assert_true(sidebar.is_open(), 'direct ingest keeps sidebar open if previously open')
-  sidebar.hide()
-  unwind.clear()
-end
-
-print('--> [Ingestion Spec 3] Interactive clipboard ingestion activates and opens sidebar...')
-do
-  unwind.clear()
-  vim.fn.setreg('+', sample_trace)
-  assert_true(not sidebar.is_open(), 'sidebar initially closed')
-
-  unwind.ingest_clipboard()
-  assert_true(sidebar.is_open(), 'clipboard ingest opens sidebar')
   sidebar.hide()
   unwind.clear()
 end

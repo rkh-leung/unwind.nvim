@@ -19,14 +19,6 @@ vim.api.nvim_create_user_command('UnwindSelection', function(opts)
   end
 end, { range = true, desc = 'Ingest stacktrace from visual selection' })
 
-vim.api.nvim_create_user_command('UnwindFile', function(opts)
-  require('unwind').ingest_file(opts.args, true)
-end, { nargs = 1, complete = 'file', desc = 'Ingest stacktrace from file' })
-
-vim.api.nvim_create_user_command('UnwindInput', function()
-  require('unwind').open_input()
-end, { desc = 'Open interactive input buffer to paste/type stacktrace' })
-
 vim.api.nvim_create_user_command('Unwind', function(opts)
   require('unwind').unwind(opts.args, true)
 end, { nargs = '?', complete = 'file', desc = 'Ingest stacktrace from file or open interactive input window' })
@@ -90,24 +82,9 @@ vim.api.nvim_create_user_command('UnwindReplace', function(opts)
   frame_index(opts.args, require('unwind').replace_location)
 end, { nargs = '?', desc = 'Replace a frame with the current source location' })
 
-vim.api.nvim_create_user_command('UnwindRuntimeRevision', function(opts)
-  require('unwind').set_runtime_revision(opts.args)
-end, { nargs = '?', desc = 'Set or clear the trace runtime commit SHA' })
-
-local function search_frames(opts)
+vim.api.nvim_create_user_command('UnwindSearch', function(opts)
   require('unwind').search({ all = opts.bang })
-end
-
-vim.api.nvim_create_user_command(
-  'UnwindSearch',
-  search_frames,
-  { bang = true, desc = 'Fuzzy search call trace frames' }
-)
-vim.api.nvim_create_user_command(
-  'UnwindFind',
-  search_frames,
-  { bang = true, desc = 'Fuzzy search call trace frames (alias for UnwindSearch)' }
-)
+end, { bang = true, desc = 'Fuzzy search call trace frames' })
 
 vim.api.nvim_create_user_command('UnwindAnnotate', function()
   require('unwind').annotate()

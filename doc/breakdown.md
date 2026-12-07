@@ -37,7 +37,7 @@ printf '%s\n' 'demo.lua:2' 'demo.lua:5' > "$unwind_sandbox/project/trace.txt"
     --cmd 'lua vim.opt.runtimepath:prepend(vim.env.UNWIND_DEV_ROOT)' \
     -c 'runtime plugin/unwind.lua' \
     -c 'lua require("unwind").setup()' \
-    -c 'UnwindFile trace.txt'
+    -c 'Unwind trace.txt'
 )
 ```
 

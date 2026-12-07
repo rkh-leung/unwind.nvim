@@ -22,7 +22,7 @@ stacktrace, build a session by exploring code, or combine both workflows.
 Call require("unwind").setup() to install the default global mappings.
 
 Copy a trace and press `<leader>c`, or use |:UnwindClipboard|. To start from
-source, run |:UnwindAdd| in a file. To paste into Unwind, run |:UnwindInput|,
+source, run |:UnwindAdd| in a file. To paste into Unwind, run |:Unwind|,
 paste the trace, and submit with `<C-s>` or `:w`. The paste window also
 accepts `:W` and `:Write`. In Normal mode, `q` or `<Esc>` cancels. Use
 |:UnwindSidebar| if the sidebar was closed before pasting.
@@ -108,16 +108,13 @@ buffer shortcuts are available independently of the global maps.
 :Unwind [file]                       *:Unwind*
     Import a file or open the interactive paste window.
 
-:UnwindFile {file}                   *:UnwindFile*
 :UnwindClipboard                     *:UnwindClipboard*
 :[range]UnwindSelection              *:UnwindSelection*
-    Import from a file, the + register, or a visual selection or line range.
-    The import summary counts retained frames before sidebar filtering. It
-    warns if max_input_bytes cut the input or max_frames dropped a recognized
-    frame from the bytes read. A trace can hit both limits.
+    Import from the + register, a visual selection, or a line range.
 
-:UnwindInput                         *:UnwindInput*
-    Open the interactive paste window.
+The import summary counts retained frames before sidebar filtering. It
+warns if max_input_bytes cut the input or max_frames dropped a recognized
+frame from the bytes read. A trace can hit both limits.
 
 :UnwindMenu                          *:UnwindMenu*
     Toggle the session manager. Choose Reload saved sessions after a save
@@ -161,10 +158,9 @@ buffer shortcuts are available independently of the global maps.
     Cycle through the visible frames or jump between distinct files.
 
 :UnwindSearch                        *:UnwindSearch*
-:UnwindFind                          *:UnwindFind*
     Search visible frames with the selected picker. Append ! to include
     hidden frames. Selecting a hidden frame opens its source and preserves
-    the sidebar filter and selection. :UnwindFind is an alias.
+    the sidebar filter and selection.
 
 :UnwindAnnotate                      *:UnwindAnnotate*
     Edit the active frame's note. Submit an empty note to remove it.
@@ -185,10 +181,6 @@ buffer shortcuts are available independently of the global maps.
     Keeps the original recorded location and annotation, and captures
     checkout metadata for the replacement. Also available with e on a
     trace row.
-
-:UnwindRuntimeRevision [sha]         *:UnwindRuntimeRevision*
-    Set the full Git SHA that produced the trace. Omit the SHA to clear it.
-    A "Runtime revision: <sha>" line in an imported trace also sets it.
 
 :UnwindToggleFilter                  *:UnwindToggleFilter*
     Hide or show vendor and out-of-workspace frames. If the active occurrence
@@ -314,7 +306,11 @@ verified line. Press = or use :w in the trace view to sync the new coordinate.
 Unwind rechecks the written source and retains the first recorded location.
 Verification requires a supported Tree-sitter parser and a file up to 256 KiB.
 Frames captured without method fingerprints keep recorded-line checks.
-A ! suffix marks a recorded line that needs review.
+A red Stale label at the start of a frame marks a recorded line that needs
+review.
+Import reads a "Runtime revision: <sha>" line when present. Unwind checks
+historical source automatically when it is available in local Git and
+otherwise uses its other source checks.
 Use |:UnwindReplace| for an edited or ambiguous method or a move to another
 file. Git plugins are optional for using Unwind and play no role in verification.
 

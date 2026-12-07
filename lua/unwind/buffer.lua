@@ -20,6 +20,7 @@ local rendered_view = nil
 
 local ns_buffer = vim.api.nvim_create_namespace('unwind_sidebar')
 local ns_active = vim.api.nvim_create_namespace('unwind_sidebar_active')
+local stale_label = 'Stale'
 
 local function render_width(buf)
   local width
@@ -230,11 +231,19 @@ function M.format_frame_line(frame, idx, session, win_width)
   local prefix = string.format(' %s%s ', marker, num_str)
   local basename = vim.fn.strtrans(vim.fs.basename(frame.file or frame.path or ''))
   local location_status = frame.location_status or {}
-  local suffix = location_status.line and '~' or (location_status.stale and '!' or '')
+  local suffix = location_status.line and '~' or ''
   local line_number = string.format(':%d%s', location_status.line or frame.line or 1, suffix)
   local status = is_avail and vim.fn.strtrans(frame.method or '') or 'N/A'
   local strwidth = vim.api.nvim_strwidth
   win_width = win_width or 36
+  local warning = ''
+  if location_status.stale then
+    warning = stale_label .. ' '
+    if #warning + strwidth(line_number) > win_width then
+      return string.format('^%d %s', uid, text_util.truncate_display(stale_label, win_width))
+    end
+    win_width = win_width - #warning
+  end
 
   local width = win_width - strwidth(line_number)
   if width < strwidth(prefix) then
@@ -261,7 +270,7 @@ function M.format_frame_line(frame, idx, session, win_width)
   if strwidth(line_number) > win_width then
     line_number = line_number:sub(2)
   end
-  return string.format('^%d %s%s%s%s', uid, prefix, status, basename, line_number)
+  return string.format('^%d %s%s%s%s%s', uid, warning, prefix, status, basename, line_number)
 end
 
 --- Whether the trace buffer still contains staged edits for this session.
@@ -442,6 +451,13 @@ function M.render(session, target_buf, target_win)
     else
       vim.api.nvim_buf_add_highlight(buf, ns_buffer, 'UnwindSidebarMuted', buf_line, 0, -1)
     end
+    if prefix_end and f.location_status and f.location_status.stale then
+      vim.api.nvim_buf_set_extmark(buf, ns_buffer, buf_line, prefix_end, {
+        end_col = math.min(prefix_end + #stale_label, #line_text),
+        hl_group = 'DiagnosticError',
+        priority = 200,
+      })
+    end
   end
 
   -- Update chrome (winbar and statusline)
@@ -480,7 +496,7 @@ function M.update_chrome(session, win)
   local filter_str = session.filter_enabled and ' [filtered]' or ''
   local checkout_str = session.checkout_changed and ' [checkout changed]' or ''
   local winbar_text = string.format(
-    " %s: %%<%s%s%s%%=%%{&modified ? '[+]  ' : ''}%%#UnwindSidebarMuted#? keys ",
+    " %s: %%<%s%s%s%%=%%{&modified ? '[+] ' : ''}",
     label,
     title,
     filter_str,
@@ -500,7 +516,8 @@ function M.update_chrome(session, win)
     count = string.format('%d frames', #frames)
     clean_hint = 'Enter open  = sync'
   end
-  local status_text = string.format(" %s%%=%%< %%{&modified ? '= sync  BS discard' : '%s'} ", count, clean_hint)
+  local status_text =
+    string.format(" %s%%=%%< %%{&modified ? '= sync  BS discard' : '%s'}  %%#UnwindSidebarMuted#? ", count, clean_hint)
   pcall(function()
     vim.wo[win].statusline = status_text
   end)

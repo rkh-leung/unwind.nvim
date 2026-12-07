@@ -286,7 +286,8 @@ function M.build(session, opts, checkouts, work)
       end
       local target = source.review(session, frame, git_ctx)
       local location_status = target.status
-      local details = revisions.location_details(session, frame, location_status)
+      local out_of_range = location_status and location_status.out_of_range
+      local details = revisions.location_details(session, frame, location_status, out_of_range)
       frame_revision_details[idx] = details
       local abs_target = target.path
       local row
@@ -306,7 +307,8 @@ function M.build(session, opts, checkouts, work)
       if location_status and location_status.line then
         source_issue = 'Sync the verified line update before exporting current source for this frame.'
       elseif target.reason == 'stale' then
-        source_issue = 'Review the recorded location before using current source.'
+        source_issue = out_of_range and location_status.reason
+          or 'Review the recorded location before using current source.'
       elseif target.reason == 'missing' then
         source_issue = 'Source file unavailable.'
       end
@@ -316,7 +318,11 @@ function M.build(session, opts, checkouts, work)
           row.issue = source_issue
         end
         frame_to_method_idx[idx] = nil
-        manifest.unavailable_sources = manifest.unavailable_sources + 1
+        if out_of_range then
+          manifest.incomplete_extractions = manifest.incomplete_extractions + 1
+        else
+          manifest.unavailable_sources = manifest.unavailable_sources + 1
+        end
         record_unavailable(idx, frame, source_issue)
       else
         local extracted, failure = source_extract.extract(abs_target, target.recorded_line, {

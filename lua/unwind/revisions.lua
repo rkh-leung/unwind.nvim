@@ -51,6 +51,72 @@ function M.capture_primary(session, ctx)
   end
 end
 
+local function from_runtime(frame)
+  return frame.origin == 'stacktrace' and not frame.original_location
+end
+
+local function runtime_anchor(session, frame, checkout, ctx)
+  if session.runtime_sha and from_runtime(frame) and checkout and checkout.repo then
+    local text, available = git.runtime_line(checkout.repo, session.runtime_sha, checkout.path, frame.line or 1, ctx)
+    return git.hash_line(text), available
+  end
+end
+
+function M.prefetch_runtime(session, ctx, checkpoint)
+  if not (session.runtime_sha and ctx.available) then
+    return
+  end
+  local repos, seen = {}, {}
+  for _, frame in ipairs(session.raw_frames) do
+    if from_runtime(frame) then
+      local checkout = frame.checkout
+      local repo, relative = checkout and checkout.repo, checkout and checkout.path
+      if not repo and frame.navigable and frame.resolved_path then
+        local path = frame.resolved_path
+        if not path_util.is_absolute(path) then
+          path = session.root .. '/' .. path
+        end
+        path = git.cached_path(path, ctx)
+        repo = git.root(vim.fs.dirname(path), ctx)
+        if repo then
+          local inside
+          inside, relative = path_util.is_in_root(path, repo)
+          if not inside then
+            relative = nil
+          end
+        end
+      end
+      if repo and relative then
+        local key = repo .. '\0' .. relative
+        if not seen[key] then
+          seen[key] = true
+          repos[repo] = repos[repo] or {}
+          repos[repo][#repos[repo] + 1] = relative
+        end
+      end
+    end
+  end
+  for repo, paths in pairs(repos) do
+    if checkpoint then
+      checkpoint()
+    end
+    git.prefetch_runtime(repo, session.runtime_sha, paths, ctx)
+  end
+end
+
+local function capture_anchors(session, frame, checkout, path, ctx, from_buffer)
+  local historical, available = runtime_anchor(session, frame, checkout, ctx)
+  local anchor = git.anchor(path, frame.line or 1, ctx, from_buffer)
+  if available then
+    if not historical or anchor ~= historical then
+      return
+    end
+  elseif method_anchor.trace_mismatch(path, frame, ctx, from_buffer) then
+    return
+  end
+  return anchor, anchor and method_anchor.capture(path, frame, ctx, from_buffer)
+end
+
 -- Returns checkout facts for a newly captured location. Pending locations can
 -- be captured once, when their source first becomes available.
 function M.capture(session, frame, ctx)
@@ -74,17 +140,17 @@ function M.capture(session, frame, ctx)
     return nil, true
   end
 
-  local anchor = git.anchor(path, frame.line or 1, ctx, unsaved or frame.origin == 'manual')
-  local method = anchor and method_anchor.capture(path, frame, ctx, unsaved or frame.origin == 'manual')
+  local from_buffer = unsaved or frame.origin == 'manual'
   local outdated = git.outdated(path, ctx) or nil
   local root = git.root(vim.fs.dirname(path), ctx)
   local repo = root and git.repository(root, ctx)
   if not repo or not repo.revision then
-    return (unsaved or outdated) and { unsaved = unsaved or nil, outdated = outdated } or nil, nil, anchor, method
+    local checkout = (unsaved or outdated) and { unsaved = unsaved or nil, outdated = outdated } or nil
+    return checkout, nil, capture_anchors(session, frame, checkout, path, ctx, from_buffer)
   end
   local inside, relative = path_util.is_in_root(path, root)
   if not inside then
-    return nil, nil, anchor, method
+    return nil, nil, capture_anchors(session, frame, nil, path, ctx, from_buffer)
   end
   local revisions = session.checkout_revisions
   local baseline = revisions and revisions[root]
@@ -102,7 +168,7 @@ function M.capture(session, frame, ctx)
   if not git.same_revision(baseline, repo.revision) then
     checkout.override = repo.revision
   end
-  return checkout, nil, anchor, method
+  return checkout, nil, capture_anchors(session, frame, checkout, path, ctx, from_buffer)
 end
 
 function M.recorded(session, checkout)
@@ -123,6 +189,19 @@ local function source_path(session, frame, ctx)
     target = session.root .. '/' .. target
   end
   return git.cached_path(target, ctx)
+end
+
+function M.can_check(frame)
+  return frame.checkout ~= nil or frame.source_anchor ~= nil or (frame.navigable == true and not frame.checkout_pending)
+end
+
+local function source_line_count(path, ctx, from_buffer)
+  local buf = from_buffer and ctx.buffers[path]
+  if buf then
+    return vim.api.nvim_buf_line_count(buf)
+  end
+  local lines = git.disk_lines(path, ctx)
+  return lines and math.max(1, #lines)
 end
 
 function M.check(session, frame, ctx)
@@ -154,6 +233,25 @@ function M.check(session, frame, ctx)
   if not (from_buffer or (stat and stat.type == 'file')) then
     status.reason = 'Recorded source is unavailable.'
     status.stale = frame.source_anchor ~= nil or (capture and capture.repo ~= nil)
+    return status
+  end
+
+  local historical, available = runtime_anchor(session, frame, capture, ctx)
+  -- A method fingerprint can still verify a shift if it was captured from the
+  -- same recorded line as the runtime commit.
+  local check_method = historical and frame.source_anchor == historical and frame.method_anchor
+  if available and not check_method then
+    local local_anchor = git.anchor(target, frame.line or 1, ctx, from_buffer)
+    if not historical then
+      status.stale, status.reason = true, 'Recorded line is outside the source at the runtime revision.'
+    elseif historical ~= local_anchor then
+      status.stale, status.reason = true, 'Source text at the recorded line differs from the runtime revision.'
+    else
+      status.source_path = target
+    end
+  elseif not available and method_anchor.trace_mismatch(target, frame, ctx, from_buffer) then
+    status.stale = true
+    status.reason = 'Recorded line is outside the local declaration of ' .. frame.method .. '.'
   elseif frame.source_anchor then
     if frame.method_anchor then
       local line, reason = method_anchor.find(target, frame, ctx, from_buffer)
@@ -166,6 +264,8 @@ function M.check(session, frame, ctx)
         if line ~= frame.line then
           status.line = line
         end
+      elseif available and git.anchor(target, frame.line or 1, ctx, from_buffer) ~= historical then
+        status.reason = 'Source text at the recorded line differs from the runtime revision.'
       elseif not status.reason then
         status.reason = 'The recorded method could not be verified.'
       end
@@ -179,8 +279,19 @@ function M.check(session, frame, ctx)
         status.source_path = target
       end
     end
-  elseif status.current and recorded.sha ~= status.current.sha then
-    status.reason = 'Recorded source anchor is unavailable.'
+  else
+    local count = source_line_count(target, ctx, from_buffer)
+    if count and (frame.line or 1) > count then
+      status.stale, status.out_of_range = true, true
+      status.reason = string.format(
+        'Recorded line %d is outside the current source (%d %s).',
+        frame.line,
+        count,
+        count == 1 and 'line' or 'lines'
+      )
+    elseif status.current and recorded and recorded.sha ~= status.current.sha then
+      status.reason = 'Recorded source anchor is unavailable.'
+    end
   end
   return status
 end
@@ -197,7 +308,7 @@ function M.refresh_source(session, path)
   end
 
   for _, frame in ipairs(session.raw_frames or {}) do
-    if frame.checkout or frame.source_anchor then
+    if M.can_check(frame) then
       local checkout = frame.checkout
       local recorded_path = (frame.method_anchor and frame.method_anchor.path)
         or (checkout and checkout.repo and (checkout.repo .. '/' .. checkout.path))
@@ -276,6 +387,7 @@ end
 
 function M.refresh(session, ctx, checkpoint)
   ctx = ctx or git.context()
+  M.prefetch_runtime(session, ctx, checkpoint)
   local _, _, primary_changed = M.primary_status(session, ctx)
   session.checkout_changed = primary_changed or false
   session.stale_locations = 0
@@ -283,7 +395,7 @@ function M.refresh(session, ctx, checkpoint)
     if checkpoint then
       checkpoint()
     end
-    frame.location_status = (frame.checkout or frame.source_anchor) and M.check(session, frame, ctx) or nil
+    frame.location_status = M.can_check(frame) and M.check(session, frame, ctx) or nil
     if frame.location_status and frame.location_status.changed then
       session.checkout_changed = true
     end
@@ -300,7 +412,7 @@ function M.describe(revision)
   return revision.sha .. (revision.branch and (' (' .. revision.branch .. ')') or ' (detached HEAD)')
 end
 
-function M.location_details(session, frame, status)
+function M.location_details(session, frame, status, omit_reason)
   local details = {}
   local capture = frame.checkout
   local recorded = M.recorded(session, capture)
@@ -322,7 +434,7 @@ function M.location_details(session, frame, status)
   if status and recorded and not status.current then
     table.insert(details, 'Current checkout: unknown')
   end
-  if status and status.reason then
+  if status and status.reason and not omit_reason then
     table.insert(details, status.reason)
   end
   if status and status.line then

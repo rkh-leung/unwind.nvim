@@ -72,11 +72,16 @@ do
   local source = vim.api.nvim_get_current_win()
   local buf = vim.api.nvim_win_get_buf(win)
   local frames = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
-  local winbar = vim.wo[win].winbar
-  local function eval_winbar()
-    return vim.api.nvim_eval_statusline(winbar, { winid = win, use_winbar = true, maxwidth = 36 }).str
+  local function eval_chrome(option, width)
+    local opts = { winid = win, use_winbar = option == 'winbar', maxwidth = width or 36 }
+    return vim.api.nvim_eval_statusline(vim.wo[win][option], opts).str
   end
-  assert_true(eval_winbar():find('? keys', 1, true), 'shortcut guide is advertised in the header')
+  sess.name, sess.origin = 'Example run', 'imported'
+  buffer.update_chrome(sess, win)
+  assert_true(eval_chrome('winbar'):find('Imported stack trace: Example run', 1, true), 'full title fits')
+  assert_true(not eval_chrome('winbar'):find('?', 1, true), 'help hint leaves the title area')
+  assert_true(eval_chrome('statusline'):match('Enter open  = sync  %? $'), 'help hint is at the end of the footer')
+  assert_true(eval_chrome('statusline', 16):match('%? $'), 'narrow footer keeps the help hint')
   assert_eq(#frames, 1, 'only frames appear as editable rows')
 
   vim.api.nvim_set_current_win(win)
@@ -93,7 +98,8 @@ do
   assert_true(not vim.api.nvim_buf_is_valid(help_buf), 'guide buffer is wiped on close')
 
   vim.api.nvim_buf_set_lines(buf, 0, 0, false, { '' })
-  assert_true(eval_winbar():find('[+]', 1, true), 'modified indicator updates immediately')
+  assert_true(eval_chrome('winbar'):find('[+]', 1, true), 'modified indicator updates immediately')
+  assert_true(eval_chrome('statusline'):match('= sync  BS discard  %? $'), 'edited footer keeps the help hint')
 
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, frames)
   vim.bo[buf].modified = false
@@ -161,6 +167,13 @@ do
   assert_true(full:find('run  test.lua:9', 1, true), 'roomy rows keep both full labels')
   local missing = buffer.format_frame_line(cases[4], 1, {}, 36)
   assert_true(missing:find('N/A', 1, true) and missing:find('●', 1, true), 'missing and note markers stay visible')
+  local stale = cases[1]
+  stale.location_status = { stale = true }
+  for _, width in ipairs({ 7, 13, 24, 36 }) do
+    local visible = buffer.format_frame_line(stale, 1, {}, width):sub(5)
+    assert_true(visible:match('^Stale'), 'stale label stays visible at width ' .. width)
+    assert_true(vim.api.nvim_strwidth(visible) <= width, 'stale row fits at width ' .. width)
+  end
 end
 
 print('--> [Sidebar] Resizing updates clean rows and preserves staged text...')

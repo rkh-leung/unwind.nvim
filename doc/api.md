@@ -39,7 +39,6 @@ Import diagnostics use Neovim notifications. The summary counts retained frames 
 | `move_frame_in_session(session, from, to)`, `delete_frame_from_session(session, index)` | Move or remove a committed frame using visible indices. |
 | `replace_frame_in_session(session, index)`, `replace_location(index?)` | Replace a visible frame with the source cursor location. The latter uses the active session and defaults to its active frame. |
 | `show_location(index?)` | Display the recorded location and checkout details for a visible frame or the active frame. |
-| `set_runtime_revision(sha)` | Store a full Git commit SHA. Pass an empty string to clear it. |
 | `toggle_filter()`, `reapply_filter()` | Toggle vendor filtering or recompute the visible projection from the current filter. |
 | `refresh_availability(interactive?)` | Recheck path resolution and checkout details. Pass `true` to allow probes and larger reviews to run in the background. |
 | `ruby_info()` | Show Ruby environment and source discovery diagnostics. |

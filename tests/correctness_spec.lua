@@ -169,26 +169,26 @@ print('--> [Correctness 4] Monotonic event listener IDs...')
 do
   events.clear_all()
   local order = {}
-  local id_a = events.on('ev', function()
-    table.insert(order, 'A')
+  local id_a = events.on('ev', function(arg)
+    table.insert(order, 'A:' .. arg)
   end)
-  local id_b = events.on('ev', function()
-    table.insert(order, 'B')
+  local id_b = events.on('ev', function(arg)
+    table.insert(order, 'B:' .. arg)
   end)
   assert_true(id_a ~= id_b, 'id_a and id_b are distinct')
 
   events.off('ev', id_a)
-  local id_c = events.on('ev', function()
-    table.insert(order, 'C')
+  local id_c = events.on('ev', function(arg)
+    table.insert(order, 'C:' .. arg)
   end)
 
   assert_true(id_b ~= id_c, 'id_b and id_c are distinct')
   assert_true(id_a ~= id_c, 'id_a and id_c are distinct')
 
-  events.emit('ev')
+  events.emit('ev', 'payload')
   assert_eq(#order, 2, 'B and C fired')
-  assert_eq(order[1], 'B', 'B fired first')
-  assert_eq(order[2], 'C', 'C fired second')
+  assert_eq(order[1], 'B:payload', 'B received the payload first')
+  assert_eq(order[2], 'C:payload', 'C received the payload second')
 
   events.clear_all()
 end

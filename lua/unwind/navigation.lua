@@ -49,8 +49,14 @@ local function open_frame(session, frame, index)
   end
   if target.reason then
     finish_jump(session, index, frame)
-    local message = target.reason == 'stale' and ('Recorded source changed. ' .. review)
-      or ('File not found: ' .. tostring(frame.file))
+    local message
+    if target.reason == 'stale' then
+      local warning = target.status.out_of_range and 'Recorded line is outside the source file. '
+        or 'Recorded source changed. '
+      message = warning .. review
+    else
+      message = 'File not found: ' .. tostring(frame.file)
+    end
     vim.notify('Unwind: ' .. message, vim.log.levels.WARN)
     return false
   end
@@ -250,7 +256,8 @@ function M.quickfix(session)
   for _, frame in ipairs(session.frames) do
     local target = source.review(session, frame, ctx)
     local outdated = not target.reason and source.buffer_outdated(target.path, ctx, reload_attempted)
-    local out_of_range = not (target.reason or outdated) and not source.has_line(target, ctx)
+    local out_of_range = (target.status and target.status.out_of_range)
+      or (not (target.reason or outdated) and not source.has_line(target, ctx))
     local invalid = target.reason or outdated or out_of_range
 
     local method_text = (frame.method and frame.method ~= '') and ('at ' .. frame.method) or nil
@@ -258,12 +265,12 @@ function M.quickfix(session)
     local item_text = method_text or raw_text or (frame.file or '')
     if outdated then
       item_text = '[STALE] Reload the source buffer: ' .. item_text
+    elseif out_of_range then
+      item_text = '[N/A] Recorded line is outside the source file: ' .. item_text
     elseif target.reason == 'stale' then
       item_text = '[STALE] ' .. item_text
     elseif target.reason == 'missing' then
       item_text = '[N/A] ' .. item_text
-    elseif out_of_range then
-      item_text = '[N/A] Recorded line is outside the source file: ' .. item_text
     end
 
     -- With no valid entries, native quickfix can still select an invalid row.

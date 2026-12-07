@@ -48,7 +48,11 @@ function M.detect_parser_lang(path, buf)
   local fallback = M.detect_fence_lang(path)
   local ok, filetype = pcall(vim.filetype.match, { filename = path, buf = buf })
   local lang = ok and filetype and filetype ~= '' and filetype or fallback
-  return vim.treesitter.language.get_lang(lang) or lang
+  local parser_lang = vim.treesitter.language.get_lang(lang)
+  if parser_lang == lang and (lang == 'cs' or lang == 'csharp') then
+    return 'c_sharp'
+  end
+  return parser_lang or lang
 end
 
 local function index_loaded_buffers()

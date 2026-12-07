@@ -4,6 +4,9 @@
 local path_util = require('unwind.path')
 local uv = vim.uv or vim.loop
 local M = {}
+local runtime_blobs, runtime_order = {}, {}
+local runtime_blob_limit = 256 * 1024
+local runtime_review_limit = 4 * 1024 * 1024
 
 M.path = path_util.real_path
 
@@ -258,8 +261,163 @@ function M.repository(root, ctx)
   end
 end
 
+local function read_object(repo, args, limit, input)
+  local command_args = { 'git', '-C', repo, '--no-replace-objects', 'cat-file' }
+  vim.list_extend(command_args, args)
+  local chunks, bytes, truncated = {}, 0, false
+  local process
+  local ok
+  ok, process = pcall(vim.system, command_args, {
+    timeout = 1000,
+    stdin = input,
+    env = { GIT_OPTIONAL_LOCKS = '0', GIT_NO_LAZY_FETCH = '1', GIT_ALLOW_PROTOCOL = '' },
+    stdout = function(err, data)
+      if err then
+        truncated = true
+      end
+      if truncated or not data then
+        return
+      end
+      bytes = bytes + #data
+      if bytes > limit then
+        truncated = true
+        if process then
+          pcall(process.kill, process, 15)
+        end
+      else
+        chunks[#chunks + 1] = data
+      end
+    end,
+    stderr = function() end,
+  })
+  if ok and process:wait().code == 0 and not truncated then
+    return table.concat(chunks)
+  end
+end
+
+local function runtime_key(repo, sha, path)
+  return repo .. '\0' .. sha .. '\0' .. path
+end
+
+local function cache_runtime(ctx, key, content)
+  ctx.runtime_files[key] = false
+  if not content or content:find('\0', 1, true) then
+    return
+  end
+  local lines = vim.split(content:gsub('\n$', ''), '\n', { plain = true })
+  ctx.runtime_bytes = (ctx.runtime_bytes or 0) + #content
+  if #runtime_order == 32 then
+    runtime_blobs[table.remove(runtime_order, 1)] = nil
+  end
+  runtime_order[#runtime_order + 1] = key
+  runtime_blobs[key], ctx.runtime_files[key] = lines, lines
+end
+
+--- Read multiple historical files in two Git calls. Check sizes before
+--- requesting contents so large blobs never enter the batch data stream.
+function M.prefetch_runtime(repo, sha, paths, ctx)
+  local commit_key = repo .. '\0' .. sha
+  if ctx.runtime_commits and ctx.runtime_commits[commit_key] == false then
+    return
+  end
+  ctx.runtime_files = ctx.runtime_files or {}
+  local requests, keys = { sha }, {}
+  for _, path in ipairs(paths) do
+    local key = runtime_key(repo, sha, path)
+    if ctx.runtime_files[key] == nil and not runtime_blobs[key] and not path:find('[\r\n]') then
+      requests[#requests + 1] = sha .. ':' .. path
+      keys[#keys + 1] = key
+    end
+  end
+  if #keys < 2 then
+    return
+  end
+  local input = table.concat(requests, '\n') .. '\n'
+  local info = read_object(repo, { '--batch-check' }, #input + 100 * #requests, input)
+  if not info then
+    return
+  end
+  local entries = vim.split(info, '\n', { plain = true })
+  ctx.runtime_commits = ctx.runtime_commits or {}
+  local commit = entries[1]:match('^%x+ commit %d+\r?$') ~= nil
+  ctx.runtime_commits[commit_key] = commit
+  if not commit then
+    return
+  end
+  local ids, candidates = {}, {}
+  local total, output_limit = ctx.runtime_bytes or 0, 0
+  for i, key in ipairs(keys) do
+    local id, size = (entries[i + 1] or ''):match('^(%x+) blob (%d+)\r?$')
+    size = tonumber(size)
+    if size and size <= runtime_blob_limit and total + size <= runtime_review_limit then
+      ids[#ids + 1] = id
+      candidates[#candidates + 1] = { key = key, id = id, size = size }
+      total = total + size
+      output_limit = output_limit + size + 100
+    else
+      ctx.runtime_files[key] = false
+    end
+  end
+  if #ids == 0 then
+    return
+  end
+  local contents = read_object(repo, { '--batch' }, output_limit, table.concat(ids, '\n') .. '\n')
+  if not contents then
+    return
+  end
+  local offset = 1
+  for _, candidate in ipairs(candidates) do
+    local newline = contents:find('\n', offset, true)
+    if not newline or contents:sub(offset, newline - 1) ~= candidate.id .. ' blob ' .. candidate.size then
+      return
+    end
+    local ending = newline + candidate.size + 1
+    if contents:sub(ending, ending) ~= '\n' then
+      return
+    end
+    cache_runtime(ctx, candidate.key, contents:sub(newline + 1, ending - 1))
+    offset = ending + 1
+  end
+end
+
+--- Read a recorded line from a local runtime commit. Cache each blob per review
+--- and retain a small cache of successful reads for subsequent navigation.
+function M.runtime_line(repo, sha, path, line, ctx)
+  if not ctx.available then
+    return
+  end
+  ctx.runtime_files = ctx.runtime_files or {}
+  local key = runtime_key(repo, sha, path)
+  local lines = ctx.runtime_files[key]
+  if lines == nil then
+    lines = runtime_blobs[key]
+    if not lines then
+      ctx.runtime_commits = ctx.runtime_commits or {}
+      local commit_key = repo .. '\0' .. sha
+      if ctx.runtime_commits[commit_key] == nil then
+        ctx.runtime_commits[commit_key] = vim.trim(read_object(repo, { '-t', sha }, 32) or '') == 'commit'
+      end
+      local bytes = ctx.runtime_bytes or 0
+      if ctx.runtime_commits[commit_key] and bytes < runtime_review_limit then
+        local limit = math.min(runtime_blob_limit, runtime_review_limit - bytes)
+        local content = read_object(repo, { 'blob', sha .. ':' .. path }, limit)
+        cache_runtime(ctx, key, content)
+        lines = ctx.runtime_files[key]
+      end
+    end
+    ctx.runtime_files[key] = lines or false
+  end
+  if lines then
+    return lines[line], true
+  end
+end
+
 -- Fingerprint the selected line, with a separate cache for disk and buffer
 -- text. Store the hash rather than source text in session files.
+function M.hash_line(text)
+  return text and vim.fn.sha256((text:gsub('\r$', ''))) or nil
+end
+
 function M.anchor(file, line, ctx, from_buffer)
   local buf = from_buffer and ctx.buffers[file]
   local key = file .. '\0' .. (buf or 'disk')
@@ -273,7 +431,7 @@ function M.anchor(file, line, ctx, from_buffer)
       local lines = M.disk_lines(file, ctx)
       text = lines and lines[line]
     end
-    cached[line] = text and vim.fn.sha256((text:gsub('\r$', ''))) or false
+    cached[line] = M.hash_line(text) or false
   end
   return cached[line] or nil
 end

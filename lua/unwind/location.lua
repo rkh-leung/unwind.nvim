@@ -19,6 +19,19 @@ M.adapters = {
       return nil
     end,
   },
+  c_sharp = {
+    function_nodes = {
+      method_declaration = true,
+      constructor_declaration = true,
+      local_function_statement = true,
+    },
+  },
+  java = {
+    function_nodes = {
+      method_declaration = true,
+      constructor_declaration = true,
+    },
+  },
   python = {
     function_nodes = {
       function_definition = true,

@@ -30,6 +30,7 @@ do
   }
 
   local res_unfiltered = collector.collect(frames, { root = cwd, filter_vendor = false })
+  assert_true(res_unfiltered.frames == frames, 'collector reuses the original frame array when filtering is disabled')
   assert_eq(#res_unfiltered.frames, 4, '4 frames unfiltered')
   assert_eq(res_unfiltered.frames[1].raw_index, 1)
   assert_eq(res_unfiltered.frames[2].raw_index, 2)
@@ -40,16 +41,6 @@ do
   assert_eq(#res_filtered.frames, 2, '2 frames filtered')
   assert_eq(res_filtered.frames[1].raw_index, 2, 'app frame 1 retains raw_index 2')
   assert_eq(res_filtered.frames[2].raw_index, 3, 'app frame 2 retains raw_index 3')
-end
-
-print('--> [Collector Spec 2] No duplicate array allocation when filtering disabled...')
-do
-  local frames = {
-    { file = 'a.py', line = 1 },
-    { file = 'b.py', line = 2 },
-  }
-  local res = collector.collect(frames, { root = cwd, filter_vendor = false })
-  assert_true(res.frames == frames, 'res.frames references original frames array when filtering disabled')
 end
 
 print('All collector spec tests PASSED successfully!')
