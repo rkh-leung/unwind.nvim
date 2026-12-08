@@ -4,6 +4,7 @@
 package.path = './lua/?.lua;./lua/?/init.lua;' .. package.path
 
 local async_parser = require('unwind.async.parser')
+local unwind = require('unwind')
 local uv = vim.uv or vim.loop
 
 local function assert_eq(a, b, msg)
@@ -23,7 +24,7 @@ local worker_file = vim.api.nvim_get_runtime_file('lua/unwind/parser_worker.lua'
 assert_true(worker_file ~= nil and worker_file ~= '', 'parser_worker.lua must be resolvable via runtime')
 assert_true(uv.fs_stat(worker_file) ~= nil, 'Resolved worker file must exist on disk')
 
-print('--> [Async Parser Spec 2] Normal async parse execution...')
+print('--> The Lua API parses a trace in the worker and returns frame coordinates...')
 local trace = [[
 File "test_async.py", line 12, in sample_func
   execute()
@@ -31,7 +32,7 @@ File "test_async.py", line 12, in sample_func
 
 local parsed = false
 local result_frames = nil
-async_parser.parse_async(trace, function(frames, err)
+unwind.parse_async(trace, function(frames, err)
   assert_eq(err, nil)
   result_frames = frames
   parsed = true
@@ -47,6 +48,7 @@ end
 assert_true(parsed, 'Async parse must complete successfully')
 assert_true(#result_frames > 0, 'Frames must be parsed')
 assert_eq(result_frames[1].file, 'test_async.py')
+assert_eq(result_frames[1].line, 12)
 
 print('--> [Async Parser Spec 3] Cancel helper aborts active job...')
 -- Launch a parse job and cancel it immediately
@@ -62,6 +64,14 @@ assert_true(cancelled, 'Job must report as cancelled')
 -- Also test M.cancel() with no argument returns false when no job active
 local cancel_empty = async_parser.cancel()
 assert_true(not cancel_empty, 'M.cancel() when no active job must return false')
+
+local canceled_via_api = false
+local api_handle = assert(unwind.parse_async(trace, function()
+  canceled_via_api = true
+end))
+unwind.cancel_parse_async(api_handle)
+assert(not async_parser.cancel(api_handle), 'the public cancellation already released the worker')
+assert(not vim.wait(100, function() return canceled_via_api end), 'the canceled callback must stay suppressed')
 
 print('--> A replacement worker delivers complete output and suppresses the superseded callback')
 local superseded = false

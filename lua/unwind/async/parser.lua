@@ -83,6 +83,15 @@ function M.parse_async(text, cb)
   local stdout = uv.new_pipe(false)
   local stderr = uv.new_pipe(false)
   local stdin = uv.new_pipe(false)
+  if not (stdout and stderr and stdin) then
+    for _, pipe in pairs({ stdout, stderr, stdin }) do
+      pipe:close()
+    end
+    deliver(function()
+      fallback(text, root, cb, 'Could not allocate parser pipes')
+    end)
+    return nil
+  end
 
   local open_outputs = 2
   local exit_code, exit_signal, read_error
@@ -135,7 +144,9 @@ function M.parse_async(text, cb)
     },
     stdio = { stdin, stdout, stderr },
   }, function(code, signal)
-    job.handle:close()
+    if job.handle then
+      job.handle:close()
+    end
     exit_code, exit_signal = code, signal
     complete()
   end)

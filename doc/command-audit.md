@@ -1,6 +1,6 @@
 # Unwind command audit
 
-This inventory covers all 29 Ex commands registered in [plugin/unwind.lua](../plugin/unwind.lua). It checks command arguments, implementation paths, mappings, and workflow tests. Private user mappings and scripts are outside the audit.
+This inventory covers all 28 global Ex commands registered in [plugin/unwind.lua](../plugin/unwind.lua), the input editor, the [Lua facade](api.md), and the external walkthrough tools. It checks command arguments, implementation paths, mappings, and workflow tests. Private user mappings, scripts, and downstream Lua consumers are outside the audit.
 
 Runtime revision is trace provenance. Import reads it from the trace, and saved sessions carry it forward. Source review and reports consume that value directly. The former manual setter was an additional way to change the metadata and has been removed.
 
@@ -19,12 +19,11 @@ Runtime revision is trace provenance. Import reads it from the trace, and saved 
 
 | Command | Intended functionality | Usage and disposition |
 | --- | --- | --- |
-| `:UnwindAdd [index]` | Capture the source cursor's location using the configured insertion position or a whole-number position in the committed trace. Starts a session if needed. | Canonical manual recording command. Keep. An invalid explicit position is rejected before changing the trace. |
+| `:UnwindAdd [index]` | Stage the source cursor's location using the configured insertion position or a whole-number position in the committed trace. Starts a session if needed. | Canonical manual recording command. Sync commits the staged addition. |
 | `:UnwindAddBefore` | Capture the source location before the active frame. | Keep for source-window navigation and user mappings. The sidebar's `O` uses the row under the cursor. |
 | `:UnwindAddAfter` | Capture the source location after the active frame. | Keep as the explicit after-active action when `add_position` is configured differently. The sidebar's `o` uses the row under the cursor. |
 | `:UnwindAnnotate` | Prompt for a single-line note on the active frame. Blank input clears it. | Keep for source-window use. The sidebar and picker can annotate a chosen occurrence. |
-| `:UnwindReplace [frame]` | Replace the active or specified visible frame with the current source location, preserving the note and original recorded location. | Keep for resolving stale coordinates and for source-window use. Sidebar `e` uses the selected row. |
-| `:UnwindLocation [frame]` | Show recorded coordinates and checkout context for an active or specified visible frame. | Keep as the review step before deciding to replace or sync a shifted frame. Sidebar `g?` opens the same details for its row. |
+| `:UnwindReplace [frame]` | Stage the current source cursor location as a replacement. Sync preserves the note and original recorded location. | Used to correct stale or remapped coordinates manually. Sidebar `e` uses the selected row. |
 | `:UnwindRefresh` | Re-resolve paths, recheck source availability and checkout state, and preserve staged rows. | Keep as the refresh operation after filesystem, parser, or checkout changes. Sidebar `r` delegates here. |
 | `:UnwindToggleFilter` | Toggle vendor and external frames in the visible projection. | Keep. Complete committed order remains available for sync and reports, and repeated rows retain occurrence identity. |
 | `:UnwindRubyInfo` | Display Ruby executable, version manager, and library paths discovered for the project. | Keep as the diagnostic entry point for Ruby source lookup. |
@@ -54,9 +53,47 @@ Runtime revision is trace provenance. Import reads it from the trace, and saved 
 | `:UnwindWalkthroughOpen [exchange-id]` | Validate a proposal against its approved snapshot and open a new editable investigation. | Keep for the explicit external-host import step. Omit the ID to choose an exchange. |
 | `:UnwindWalkthroughClose [exchange-id]` | Remove an approved external exchange and its draft files. | Keep for explicit cleanup. Closing a selector and closing an exchange are separate operations. |
 
+## Redundancy and maintenance findings
+
+| Surface | Finding |
+| --- | --- |
+| `:W`, `:Write` | Removed exact aliases from the paste and repair editors. Both editors use Neovim's `:w` to submit. |
+| `:UnwindAddBefore`, `:UnwindAddAfter` | Both delegate to `add_current_location` with a fixed relative position. They are candidates for consolidation if `:UnwindAdd` gains explicit relative positions. The current numeric argument uses the full committed index, and the sidebar mappings target the row under the cursor. |
+| `unwind.unwind(file?, interactive?)` | A dispatcher for `ingest_file` and `open_input`. The Ex command is its only production caller in this repository. Lua callers can use either specific operation directly. Calling `ingest_file` also gives them access to the returned session. |
+| Resolver, UI component, and exporter registrations | The facade and `unwind.hooks` expose the same registry functions. Imports, rendering, and reports never look up those registrations. The in-repository tests exercise storage and lookup only. These are documented registries that downstream code can call directly. Picker registration and lifecycle events have built-in consumers. |
+| `navigation.check_file_availability` | An exact forwarding alias for the function in `unwind.source`. The picker, trace buffer, and facade use the alias and could import the owning module directly. The public facade helper supplies configured path mappings. |
+| `move_frame_in_session`, `delete_frame_from_session`, `annotate` | These Lua methods stage edits in the active trace, using the same sync and discard workflow as the editor. The previous direct commits for Lua moves, deletions, and inactive-frame annotations bypassed that workflow. |
+| Walkthrough API and launcher | The editor's report and attachment inspection share an Ex command but produce different outputs. Attachment inspection via `i` and `:UnwindExport mcp` shares one implementation. The Ex form also works with a sole matching approved attachment outside the selector. The compatibility Python launcher forwards to the canonical stdio server. Its two MCP tools have distinct read and proposal operations. |
+
+### Exports with only test or benchmark callers
+
+| Export | In-repository use |
+| --- | --- |
+| `unwind.ensure_sessions_loaded`, `unwind.reapply_filter`, `unwind._installed_keymaps` | Compatibility helpers checked by tests. Editor workflows use state and configuration directly. |
+| `unwind.get_frames` | Documented query API exercised by tests. The built-in picker queries its own items. |
+| `unwind.rebuild_derived` | Compatibility helper used by tests and a benchmark. |
+| `unwind.hooks.get_resolver`, `unwind.hooks.list`, `unwind.hooks.clear_all`, `unwind.events.clear_all` | Registry lookup, inspection, or reset used by tests. The three non-picker extension registries have no editor consumers. |
+| `unwind.parser.normalize_path`, `unwind.decorator.get_namespace` | Legacy normalization wrapper and an accessor used to inspect extmarks in tests. |
+| `unwind.sessions.add_frame`, `unwind.sessions.remove_frame`, `unwind.sessions.update_frame`, `unwind.sessions.move_frame` | Direct storage mutations used by tests. Add and remove are also benchmarked. The editor commits staged frame edits through `sessions.replace_frames`. |
+
+The documented facade exports `check_file_availability`, `parse_async`, and `cancel_parse_async` have no direct callers in this checkout. Parser worker tests exercise the underlying module. Check downstream compatibility before changing documented exports.
+
+The former direct annotation helpers `session_actions.annotate_frame_in_session`, `session_actions.annotate_frame_by_key`, and `sessions.set_frame_note` were removed. [Annotation workflow tests](../tests/annotation_spec.lua) exercise the public prompt and trace sync, including filtered occurrences, failed saves, retry, discard, and clearing a saved note. Picker, repair, and walkthrough specs cover annotation within those workflows.
+
 ## Maintenance decisions
 
 - Check who produces the data a command writes and who consumes it. A stored field can support several features independently of a manual setter.
 - Route shared behavior through one implementation. Check the resulting window layout, selection scope, insertion position, and chat or exchange lifecycle before classifying two commands as equivalent.
 - Treat command completion, global and sidebar mappings, Lua entry points, and saved sessions as part of a command change. Verify them with workflow fixtures that include directory changes, same-coordinate frame occurrences, staged rows, and callbacks that change sessions.
 - The state regressions in this audit are covered by [command_workflow_spec.lua](../tests/command_workflow_spec.lua). The [README command reference](../README.md#command-reference) and [Vim help](unwind.txt) remain the user-facing syntax references.
+
+## Local usage simulation
+
+From the checkout, run the scripted editor workflow and optionally profile a test suite separately.
+
+```sh
+nvim --headless -u NONE -i NONE -n -l scripts/trace-api-usage.lua
+nvim --headless -u NONE -i NONE -n -l scripts/trace-api-usage.lua tests/command_workflow_spec.lua
+```
+
+The last stdout line contains JSON counts for global Unwind commands and functions on the public Lua facade. The built-in simulation uses a temporary project and isolated session storage. Counts include calls made internally through the same facade. A zero means the chosen scenario did not exercise that name. Compare multiple workflows before deciding whether an API is redundant. The probe records no trace text, source paths, or function arguments, and it makes no network requests.

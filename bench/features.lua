@@ -354,9 +354,15 @@ local function git_workloads()
     assert(sessions.save(root, { base, follow }))
     check_discrepancy(open_baseline())
   end
+  local function sync_current_trace()
+    local trace = require('unwind.buffer')
+    local session = assert(state.current())
+    assert(trace.synchronize(trace.get(), session, { skip_confirm = true }))
+    return session
+  end
   workload('Add and persist a manual frame from another checkout', function()
     vim.cmd.UnwindAdd()
-    return state.current()
+    return sync_current_trace()
   end, function(session)
     assert(#session.raw_frames == 121)
     local frame = session.raw_frames[2]
@@ -462,7 +468,7 @@ local function git_workloads()
   end)
   workload('Replace an edited frame explicitly and persist', function()
     vim.cmd.UnwindReplace('12')
-    return state.current()
+    return sync_current_trace()
   end, function(session)
     local frame = session.raw_frames[12]
     assert(frame.line == 1 and frame.original_location.line == 2)

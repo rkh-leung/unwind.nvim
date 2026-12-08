@@ -3,7 +3,6 @@
 --- Supports fzf-lua, telescope, snacks, mini.pick, and vim.ui.select fallback.
 
 local navigation = require('unwind.navigation')
-local session_actions = require('unwind.session_actions')
 local hooks = require('unwind.hooks')
 local state = require('unwind.state')
 local frame_model = require('unwind.frames')
@@ -83,9 +82,8 @@ end
 
 --- Build standard action handlers for a session
 ---@param session table
----@param config table
 ---@return table actions
-function M.build_actions(session, config)
+function M.build_actions(session)
   local unwind = require('unwind')
   local function resolve(item, frames)
     if not item or item.session ~= session or state.current() ~= session then
@@ -107,22 +105,10 @@ function M.build_actions(session, config)
       end
     end,
     delete = function(item)
-      local index = resolve(item, session.raw_frames)
-      if not index or not require('unwind.buffer').allow_session_update(session) then
-        return
+      local _, frame = resolve(item, session.raw_frames)
+      if frame then
+        require('unwind.buffer').stage_deletion(session, frame)
       end
-      local visible_index = resolve(item, session.frames)
-      if visible_index then
-        unwind.delete_frame_from_session(session, visible_index)
-        return
-      end
-      local saved = state.ensure_sessions_loaded(session.root)
-      local ok, err = require('unwind.sessions').remove_frame(session, index, saved, config)
-      if not ok then
-        vim.notify('Unwind: Failed to delete frame: ' .. tostring(err), vim.log.levels.ERROR)
-        return
-      end
-      session_actions.refresh_active_presentation(session)
     end,
     annotate = function(item)
       local _, frame = resolve(item, session.raw_frames)
@@ -134,7 +120,7 @@ function M.build_actions(session, config)
 end
 
 --- Execute search picker
----@param opts? { picker?: string|function, all?: boolean }
+---@param opts? { picker?: string|function, all?: boolean, picker_opts?: table }
 function M.search(opts)
   opts = opts or {}
   local session = state.current()
@@ -155,7 +141,7 @@ function M.search(opts)
     return
   end
 
-  local actions = M.build_actions(session, config)
+  local actions = M.build_actions(session)
 
   -- 1. Explicit picker override in opts or config
   local backend = opts.picker or config.picker or 'auto'
@@ -308,8 +294,9 @@ function M.search(opts)
   end
 
   -- 4. snacks
-  if backend == 'snacks' or (backend == 'auto' and _G.Snacks and _G.Snacks.picker) then
-    if _G.Snacks and _G.Snacks.picker then
+  local snacks = rawget(_G, 'Snacks')
+  if backend == 'snacks' or (backend == 'auto' and snacks and snacks.picker) then
+    if snacks and snacks.picker then
       local snacks_items = {}
       for _, it in ipairs(items) do
         table.insert(snacks_items, {
@@ -319,7 +306,7 @@ function M.search(opts)
           item = it,
         })
       end
-      _G.Snacks.picker(vim.tbl_deep_extend('force', {
+      snacks.picker(vim.tbl_deep_extend('force', {
         title = 'Unwind Call Trace',
         items = snacks_items,
         preview = function(ctx)

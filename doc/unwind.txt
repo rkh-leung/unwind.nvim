@@ -23,8 +23,8 @@ Call require("unwind").setup() to install the default global mappings.
 
 Copy a trace and press `<leader>c`, or use |:UnwindClipboard|. To start from
 source, run |:UnwindAdd| in a file. To paste into Unwind, run |:Unwind|,
-paste the trace, and submit with `<C-s>` or `:w`. The paste window also
-accepts `:W` and `:Write`. In Normal mode, `q` or `<Esc>` cancels. Use
+paste the trace, and submit with `<C-s>` or `:w`. In Normal mode, `q` or
+`<Esc>` cancels. Use
 |:UnwindSidebar| if the sidebar was closed before pasting.
 
 Open |:UnwindMenu| or press `<leader>w` to create or open a session. Use
@@ -141,11 +141,12 @@ frame from the bytes read. A trace can hit both limits.
 :UnwindAdd [index]                   *:UnwindAdd*
 :UnwindAddBefore                     *:UnwindAddBefore*
 :UnwindAddAfter                      *:UnwindAddAfter*
-    Add a source location. An explicit index uses the full session order,
+    Stage a source location. An explicit index uses the full session order,
     including hidden frames. It must be a whole number from 1 through the
     committed frame count plus one. Omit it to use the configured position.
     Before and After insert beside the active frame.
-    With no active session, Unwind creates an untitled one.
+    With no active session, Unwind creates an untitled one. Sync with = or :w
+    in the trace to commit the addition.
 
 :UnwindSidebar                       *:UnwindSidebar*
 :UnwindBuffer                        *:UnwindBuffer*
@@ -163,7 +164,10 @@ frame from the bytes read. A trace can hit both limits.
     the sidebar filter and selection.
 
 :UnwindAnnotate                      *:UnwindAnnotate*
-    Edit the active frame's note. Submit an empty note to remove it.
+    Stage an edit to the active frame's note. Submit an empty note to remove it.
+    Reopen the prompt to continue editing the staged note.
+    Press = or :w in the trace to commit the draft, or <BS> to discard it.
+    If saving fails, the note stays staged for another sync attempt.
 
 :UnwindRefresh                       *:UnwindRefresh*
     Recheck file availability, path resolution, and Git checkout information.
@@ -171,16 +175,10 @@ frame from the bytes read. A trace can hit both limits.
     The trace updates together when the review completes. Staged text is
     preserved. If reviewed sources change, run the refresh again.
 
-:UnwindLocation [frame]              *:UnwindLocation*
-    Show the recorded location, checkout, runtime revision, and any
-    source discrepancy or verified current line. Frame numbers refer to visible
-    trace rows and default to the active frame.
-
 :UnwindReplace [frame]               *:UnwindReplace*
-    Replace a frame with the exact cursor location in the source window.
-    Keeps the original recorded location and annotation, and captures
-    checkout metadata for the replacement. Also available with e on a
-    trace row.
+    Stage the exact source cursor location as a replacement. Sync with =
+    or :w in the trace. The commit preserves the original recorded location
+    and annotation. Also available with e on a trace row.
 
 :UnwindToggleFilter                  *:UnwindToggleFilter*
     Hide or show vendor and out-of-workspace frames. If the active occurrence
@@ -189,8 +187,8 @@ frame from the bytes read. A trace can hit both limits.
 
 :UnwindQuickfix                      *:UnwindQuickfix*
     Open the current frame list in quickfix.
-    Verified line shifts use their current coordinates. Locations that require
-    source review appear as invalid [STALE] entries. Lines outside the source
+    Verified line shifts use their current coordinates. [STALE] entries
+    use the recorded coordinates when available. Lines outside the source
     file appear as invalid [N/A] entries. The command rechecks
     source fingerprints and honors 'autoread' for unmodified source
     buffers that changed on disk. Unsaved edits stay intact. If a buffer
@@ -283,7 +281,7 @@ In the sidebar or |:UnwindBuffer|:
     a           Add or edit the selected frame's note.
     /           Search frames. <leader>f is an alias.
     r           Refresh file availability and Git checkout information.
-    g?          Show the selected frame's recorded location and checkout.
+    R           Review and stage bulk repairs. See |unwind-bulk-repair|.
     s           Name and save an untitled session. Rename saved sessions
                 in the session manager.
     E           Export to Markdown.
@@ -293,7 +291,9 @@ In the sidebar or |:UnwindBuffer|:
                 edits when there are pending trace changes.
 
 Use native edits such as dd, p, and yyp to stage changes. The header shows
-[+] while the buffer is modified. Sync displays a preview unless confirm_sync
+[+] while the buffer is modified. Lua frame moves, deletions, and notes
+also stage in the active trace. Press = or use :w in the trace to commit
+the edits and update the saved session. Sync displays a preview unless confirm_sync
 is false. Resolve staged changes before switching sessions, clearing the
 active session, or changing the filter. Staged rows are shared across open
 trace views, so you can sync from another tab. Frame jumps stay in the tab
@@ -305,14 +305,44 @@ when the exact named method and captured line still match. Jumping uses the
 verified line. Press = or use :w in the trace view to sync the new coordinate.
 Unwind rechecks the written source and retains the first recorded location.
 Verification requires a supported Tree-sitter parser and a file up to 256 KiB.
-Frames captured without method fingerprints keep recorded-line checks.
-A red Stale label at the start of a frame marks a recorded line that needs
-review.
+With a runtime SHA, a unique nearby match for the recorded line and both
+adjacent lines can verify a shift without a parser. Frames without that
+evidence keep their recorded-line checks.
+A red Stale label marks a recorded line that needs review. Open it normally
+to inspect the recorded coordinate or use R to repair unresolved frames.
+
 Import reads a "Runtime revision: <sha>" line when present. Unwind checks
 historical source automatically when it is available in local Git and
 otherwise uses its other source checks.
 Use |:UnwindReplace| for an edited or ambiguous method or a move to another
 file. Git plugins are optional for using Unwind and play no role in verification.
+
+Repair stale frames in bulk                                *unwind-bulk-repair*
+
+1. Press R in the sidebar or the trace view opened by |:UnwindBuffer|.
+   The repair buffer lists stale and missing frames, including hidden rows,
+   alongside any repairs you already staged. Row numbers use the full trace.
+
+2. On an uncommented row the proposed or staged destination uses DiffAdd.
+   After the inline #, the recorded coordinates use DiffDelete and are
+   followed by match details. A row starting with # shows a recorded
+   location that needs a destination. Example: >
+
+   2    lua/unwind/init.lua:480:1    # lua/unwind/init.lua:467:1 · matching declaration
+<
+   Leave this row to accept line 480 for frame 2, or edit its destination
+   as local file:line:column. Use dd to skip the row. To repair an
+   unmatched frame, remove the leading # and enter a destination.
+
+3. Run :w in the repair buffer to validate and stage the uncommented rows
+   together in the trace. A successful write closes the repair buffer.
+   Press R again before syncing to revise a staged destination or repair
+   more frames. Skipping a row leaves its current draft state as is. Press q
+   to close the repair buffer and discard edits to that batch.
+
+4. Press = or run :w in the trace buffer to commit the repairs, or press
+   <BS> to discard them. Sync writes saved sessions to disk. Press s
+   afterward to name and save an untitled trace.
 
 ==============================================================================
 5. HOOKS AND EXTENSIBILITY                                       *unwind-hooks*

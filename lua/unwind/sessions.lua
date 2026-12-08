@@ -98,7 +98,7 @@ end
 
 --- Shallow-copy all fields of frame, assign fresh uid, and clear derived fields
 ---@param frame table
----@return table cloned
+---@return table? cloned
 function M.clone_frame(frame)
   if not frame then
     return nil
@@ -353,10 +353,8 @@ end
 ---@return boolean ok
 ---@return string? err
 function M.set_note(session, text, session_list)
-  local note = text:gsub('\r\n', '\n'):gsub('\r', '\n')
-  if vim.trim(note) == '' then
-    note = nil
-  end
+  local normalized = text:gsub('\r\n', '\n'):gsub('\r', '\n')
+  local note = vim.trim(normalized) ~= '' and normalized or nil
   if note == session.note then
     return true
   end
@@ -505,17 +503,6 @@ function M.update_frame(session, index, new_frame, session_list, projection)
   end, session_list, projection or {})
 end
 
-function M.set_frame_note(session, index, note, session_list)
-  local frame = session.raw_frames[index]
-  local previous = frame.note
-  return mutate(session, function()
-    frame.note = note
-    return function()
-      frame.note = previous
-    end
-  end, session_list)
-end
-
 --- Move a frame from one index to another (reordering)
 ---@param session table
 ---@param from_idx integer
@@ -546,7 +533,7 @@ end
 ---@param session_list? table[]
 ---@return boolean ok
 ---@return any err
-function M.replace_frames(session, new_raw_frames, session_list, config, before_event)
+function M.replace_frames(session, new_raw_frames, session_list, config, before_event, selected_uid)
   if not session or not new_raw_frames then
     return false, 'Invalid session or new_raw_frames'
   end
@@ -557,7 +544,7 @@ function M.replace_frames(session, new_raw_frames, session_list, config, before_
     local frame = normalize_frame(f)
     frame.location_status = f.location_status
     table.insert(normalized_list, frame)
-    if not f.uid then
+    if not f.uid or f.capture_source then
       table.insert(new_locations, frame)
     end
   end
@@ -574,7 +561,7 @@ function M.replace_frames(session, new_raw_frames, session_list, config, before_
     return function()
       s.raw_frames = old_raw_frames
     end
-  end, session_list, { config = config }, before_event)
+  end, session_list, { config = config, key = selected_uid, fallback_to_end = selected_uid ~= nil }, before_event)
 end
 
 --- Save and name a working session into persistent sessions list
@@ -682,6 +669,7 @@ end
 ---@param sessions table[]
 ---@param root string
 ---@return boolean success
+---@return string? error_message
 function M.delete(session, sessions, root)
   local target_idx = nil
   for idx, s in ipairs(sessions) do

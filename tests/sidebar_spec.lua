@@ -77,11 +77,21 @@ do
     return vim.api.nvim_eval_statusline(vim.wo[win][option], opts).str
   end
   sess.name, sess.origin = 'Example run', 'imported'
+  sess.checkout_changed = true
   buffer.update_chrome(sess, win)
   assert_true(eval_chrome('winbar'):find('Imported stack trace: Example run', 1, true), 'full title fits')
   assert_true(not eval_chrome('winbar'):find('?', 1, true), 'help hint leaves the title area')
+  assert_true(eval_chrome('statusline'):find('[Git]', 1, true), 'checkout marker stays separate from the title')
   assert_true(eval_chrome('statusline'):match('Enter open  = sync  %? $'), 'help hint is at the end of the footer')
   assert_true(eval_chrome('statusline', 16):match('%? $'), 'narrow footer keeps the help hint')
+  sess.name = "Run's 100% }"
+  buffer.update_chrome(sess, win)
+  assert_true(eval_chrome('winbar'):find(sess.name, 1, true), 'punctuation stays literal in the title')
+  vim.api.nvim_win_set_width(win, 18)
+  buffer.update_chrome(sess, win)
+  assert_true(eval_chrome('winbar', 18):find(sess.name, 1, true), 'narrow checkout title keeps the session name')
+  vim.api.nvim_win_set_width(win, 36)
+  buffer.update_chrome(sess, win)
   assert_eq(#frames, 1, 'only frames appear as editable rows')
 
   vim.api.nvim_set_current_win(win)

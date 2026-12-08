@@ -110,6 +110,11 @@ end
 ---@field compiled_mappings? table[]
 ---@field cache? table<string, table>
 ---@field stat_cache? table<string, boolean>
+---@field track_path? function
+---@field track_buffer? function
+---@field ruby_environment? table|false
+---@field ruby_cache? table
+---@field ruby_git_directories? table
 
 --- Normalizes a file path:
 --- Strips container / virtual prefixes (e.g. /app/, /var/task/, C:\workspace\)
@@ -651,7 +656,7 @@ local matchers = {
 --- Also avoids misinterpreting indented Python source lines (e.g. value = "file:123")
 --- as non-Python frames.
 ---@param text string
----@param opts? { root?: string, path_mappings?: table<string, string>, max_frames?: number }
+---@param opts? { root?: string, path_mappings?: table<string, string>, max_frames?: number, stat_cache?: table }
 ---@return table[] frames
 ---@return integer? exceeded_limit
 local function parse(text, opts, detect_truncation)

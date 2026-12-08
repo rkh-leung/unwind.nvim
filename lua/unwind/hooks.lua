@@ -113,7 +113,7 @@ end
 
 --- Register a custom picker
 ---@param name string
----@param picker_fn fun(items: table[], actions: table)
+---@param picker_fn fun(items: table[], actions: table, opts: table?)
 function M.register_picker(name, picker_fn)
   if type(name) ~= 'string' or name == '' then
     error('Picker name must be a non-empty string', 2)
@@ -135,7 +135,7 @@ end
 
 --- Get a registered picker
 ---@param name string
----@return fun(items: table[], actions: table)?
+---@return fun(items: table[], actions: table, opts: table?)?
 function M.get_picker(name)
   return M._pickers[name]
 end

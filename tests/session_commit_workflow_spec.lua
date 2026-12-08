@@ -83,7 +83,7 @@ local function workflow(name, run)
 end
 
 workflow('listeners see committed projections for filter, reorder, delete and add', function()
-  local root, session = fixture()
+  local root, session, buf = fixture()
   local last_uid = session.raw_frames[3].uid
   unwind.jump_to_frame(3)
   local seen = {}
@@ -102,11 +102,30 @@ workflow('listeners see committed projections for filter, reorder, delete and ad
 
   vim.cmd.UnwindToggleFilter()
   check({ 'a.lua', 'b.lua' }, last_uid, 3)
+
+  local storage = persistence.storage_path(root)
+  local saved = vim.fn.readfile(storage)
+  local clean_rows = api.nvim_buf_get_lines(buf, 0, -1, false)
+  assert(unwind.move_frame_in_session(session, 2, 1) and trace.has_staged_edits(session),
+    'Lua reorder stages the edit')
+  assert(vim.deep_equal(api.nvim_buf_get_lines(buf, 0, -1, false), { clean_rows[2], clean_rows[1] }))
+  assert(not unwind.move_frame_in_session(session, 2, 1), 'the same move keeps the staged order')
+  unwind.delete_frame_from_session(session, 1)
+  assert(vim.deep_equal(api.nvim_buf_get_lines(buf, 0, -1, false), { clean_rows[2] }),
+    'Lua deletion uses the committed occurrence even after a draft move')
+  assert(vim.deep_equal(projection(session), { 'a.lua', 'b.lua' }))
+  assert(vim.deep_equal(vim.fn.readfile(storage), saved))
+  assert(#seen == 0, 'staging published a committed session event')
+  mapping(buf, '<BS>')()
+  assert(not trace.has_staged_edits(session))
+  assert(vim.deep_equal(api.nvim_buf_get_lines(buf, 0, -1, false), clean_rows))
+  assert(vim.deep_equal(vim.fn.readfile(storage), saved) and #seen == 0)
+
   unwind.move_frame_in_session(session, 2, 1)
-  check({ 'b.lua', 'a.lua' }, last_uid, 3)
-  unwind.delete_frame_from_session(session, 2)
-  check({ 'b.lua' }, last_uid, 2)
+  unwind.delete_frame_from_session(session, 1)
   vim.cmd.UnwindAdd()
+  assert(#seen == 0, 'staging published a committed session event')
+  mapping(buf, '=')()
   check({ 'b.lua', 'b.lua' }, session.frames[2].uid, 3)
 end)
 

@@ -12,6 +12,7 @@ local revisions = require('unwind.revisions')
 local persistence = require('unwind.persistence')
 local sidebar = require('unwind.sidebar')
 local api = vim.api
+local annotation = require('tests.helpers.annotation')
 
 local function git(repo, ...)
   local args = {
@@ -85,6 +86,11 @@ write(workspace, 'trace.txt', {
 vim.cmd.Unwind(trace_file)
 local session = assert(state.current())
 local captured = session.raw_frames
+local function sync()
+  local buffer = require('unwind.buffer')
+  assert(buffer.synchronize(buffer.get(), session))
+  captured = session.raw_frames
+end
 
 print('--> Imports record separate primary, sibling, and runtime revisions')
 assert(session.primary_repo == root and session.checkout_revisions[root].sha == base)
@@ -106,6 +112,8 @@ vim.cmd.UnwindRefresh()
 assert(session.checkout_changed and captured[1].location_status.changed)
 assert(captured[1].location_status.current.sha == base and not captured[1].location_status.stale)
 vim.cmd('UnwindAdd 9')
+assert(#captured == 8)
+sync()
 local branch_step = captured[9].checkout
 assert(
   captured[9].origin == 'manual' and branch_step.override.sha == base and branch_step.override.branch == 'same-sha'
@@ -127,11 +135,13 @@ print('--> Capture distinguishes modified disk source and unsaved buffers')
 vim.cmd.edit('dirty.lua')
 write(root, 'dirty.lua', { '-- changed on disk' })
 vim.cmd('UnwindAdd 10')
+sync()
 assert(captured[10].checkout.outdated and not captured[10].checkout.unsaved)
 assert(captured[10].source_anchor == vim.fn.sha256('-- worktree changes go here'))
 git(root, 'restore', 'dirty.lua')
 api.nvim_buf_set_lines(0, 0, -1, false, { '-- unsaved change' })
 vim.cmd('UnwindAdd 11')
+sync()
 assert(captured[11].checkout.unsaved and captured[11].source_anchor == vim.fn.sha256('-- unsaved change'))
 vim.cmd('edit!')
 
@@ -166,10 +176,10 @@ assert(sessions.load(root)[1].raw_frames[8].checkout.override.sha == sibling_lat
 assert(captured[1].line == 2 and captured[1].location_status.stale)
 assert(captured[1].source_anchor == vim.fn.sha256('-- anchor'))
 local selected, opened = unwind.jump_to_frame(1)
-assert(selected and not opened, 'navigation does not jump to a known stale line')
+assert(selected and opened and api.nvim_win_get_cursor(0)[1] == 2, 'navigation opens the recorded stale line')
 vim.cmd.UnwindQuickfix()
 local quickfix = vim.fn.getqflist()
-assert(quickfix[1].valid == 0 and quickfix[1].text:find('[STALE]', 1, true))
+assert(quickfix[1].valid == 1 and quickfix[1].text:find('[STALE]', 1, true))
 assert(quickfix[7].valid == 1, 'a verified location is still valid in quickfix')
 vim.cmd.cclose()
 has(captured[2].location_status.reason, 'Source text at the recorded line changed.')
@@ -212,7 +222,9 @@ git(root, 'switch', 'topic')
 git(root, 'rebase', 'main')
 local rebased = git(root, 'rev-parse', 'HEAD')
 assert(rebased ~= topic)
-vim.cmd.UnwindLocation('1')
+unwind.refresh_availability()
+local details = table.concat(revisions.location_details(session, captured[1], captured[1].location_status), '\n')
+has(details, 'Checkout changed to ' .. rebased)
 assert(captured[1].location_status.current.sha == rebased and captured[1].line == 2)
 vim.cmd.edit('source.lua')
 vim.cmd('edit!')
@@ -222,16 +234,19 @@ local save = persistence.save
 persistence.save = function()
   return false
 end
-pcall(vim.cmd.UnwindReplace, '1')
+vim.cmd.UnwindReplace('1')
+local buffer = require('unwind.buffer')
+assert(not buffer.synchronize(buffer.get(), session))
 persistence.save = save
 assert(captured[1].line == 2 and not captured[1].original_location, 'failed replacement rolls back')
-vim.cmd.UnwindReplace('1')
+sync()
 assert(captured[1].line == 3 and captured[1].col == 2 and captured[1].original_location.line == 2)
 assert(captured[1].checkout.override.sha == rebased)
 
 vim.cmd.edit('new name.lua')
 api.nvim_win_set_cursor(0, { 2, 0 })
 vim.cmd.UnwindReplace('5')
+sync()
 local persisted = sessions.load(root)[1]
 assert(persisted.raw_frames[5].file == 'new name.lua')
 assert(persisted.raw_frames[5].original_location.path == 'old.lua')
@@ -240,14 +255,17 @@ assert(persisted.raw_frames[2].line == 3, 'unreviewed coordinates are preserved 
 has(report('full'), 'Original location: old.lua:2:1')
 
 print('--> Replacing a manual frame records the new checkout and retains its annotation')
-local branch_frame = captured[9]
-assert(sessions.set_frame_note(session, 9, 'keep this annotation', state.ensure_sessions_loaded(root)))
+unwind.annotate(9)
+annotation.submit('keep this annotation')
+sync()
 vim.cmd.edit('source.lua')
 vim.cmd('edit!')
 api.nvim_win_set_cursor(0, { 3, 0 })
 api.nvim_set_current_win(assert(sidebar.get_sidebar_win()))
 api.nvim_win_set_cursor(0, { 9, 0 })
 vim.cmd('normal e')
+sync()
+local branch_frame = captured[9]
 assert(branch_frame.origin == 'manual' and branch_frame.note == 'keep this annotation')
 assert(branch_frame.checkout.override.sha == rebased)
 assert(sessions.load(root)[1].raw_frames[9].checkout.override.branch == 'topic')
@@ -354,7 +372,7 @@ assert(not with_runtime.frames[3].location_status.stale)
 assert(with_runtime.stale_locations == 1 and #calls == 2, 'batch commit metadata and both files')
 assert(calls[1][6] == '--batch-check' and calls[2][6] == '--batch')
 local raygun_selected, jumped = unwind.jump_to_frame(1)
-assert(raygun_selected and not jumped)
+assert(raygun_selected and jumped and api.nvim_win_get_cursor(0)[1] == 104)
 assert(select(2, unwind.jump_to_frame(2)))
 sidebar.open(with_runtime)
 local row = api.nvim_buf_get_lines(require('unwind.buffer').get(), 0, 1, false)[1]
@@ -376,6 +394,37 @@ assert(not without_runtime.runtime_sha and not without_runtime.frames[1].locatio
 local reopened = assert(sessions.load(deployed)[1])
 unwind.activate_session(reopened)
 assert(reopened.runtime_sha == runtime_commit and reopened.frames[1].location_status.stale)
+
+print('--> An unchanged Raygun source block shifts without opening a repair editor')
+lines[104] = 'void ProcessPayment(OrderRequest request) {'
+table.insert(lines, 100, '// inserted above the runtime frame')
+write(deployed, relative, lines)
+vim.cmd('edit!')
+local shifted = assert(unwind.ingest('Runtime revision: ' .. runtime_commit .. '\n' .. input))
+local status = shifted.frames[1].location_status
+assert(status.line == 105 and not status.stale and shifted.raw_frames[1].line == 104)
+assert(sessions.save_working(shifted, 'Shifted Raygun trace', state.ensure_sessions_loaded(deployed), deployed))
+local function saved_shift()
+  for _, saved in ipairs(sessions.load(deployed)) do
+    if saved.id == shifted.id then
+      return saved.raw_frames[1]
+    end
+  end
+  error('Saved shifted trace missing')
+end
+assert(saved_shift().line == 104)
+assert(select(2, unwind.jump_to_frame(1)) and api.nvim_win_get_cursor(0)[1] == 105)
+assert(require('unwind.buffer').synchronize(require('unwind.buffer').get(), shifted))
+assert(shifted.raw_frames[1].line == 105 and shifted.raw_frames[1].original_location.line == 104)
+assert(saved_shift().line == 105 and saved_shift().original_location.line == 104)
+unwind.refresh_availability()
+assert(not shifted.frames[1].location_status.stale)
+
+vim.list_extend(lines, { lines[104], lines[105], lines[106] })
+write(deployed, relative, lines)
+vim.cmd('edit!')
+local ambiguous = assert(unwind.ingest('Runtime revision: ' .. runtime_commit .. '\n' .. input))
+assert(ambiguous.frames[1].location_status.stale and not ambiguous.frames[1].location_status.line)
 vim.treesitter.get_string_parser = old_parser
 
 unwind.clear()

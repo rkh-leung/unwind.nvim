@@ -307,11 +307,11 @@ function M.activate_session(session, capture_context)
   end
   if session.stale_locations > 0 then
     vim.notify(
-      string.format('Unwind: %d recorded locations need review. Use :UnwindLocation.', session.stale_locations),
+      ('Unwind: %d locations need review. Press R in the trace to review them.'):format(session.stale_locations),
       vim.log.levels.WARN
     )
   elseif session.checkout_changed then
-    vim.notify('Unwind: Checkout changed. Use :UnwindLocation to review a frame.', vim.log.levels.WARN)
+    vim.notify('Unwind: Checkout changed. Press R in the trace to review stale frames.', vim.log.levels.WARN)
   end
 end
 
@@ -557,7 +557,7 @@ function M.export(session, opts, interactive)
     vim.notify('Unwind: Building the Markdown export…', vim.log.levels.INFO)
     return
   end
-  if reproject then
+  if reproject and session then
     session = vim.deepcopy(session)
     session_actions.rebuild_projection(session, config, nil, true)
   end
@@ -618,11 +618,12 @@ end
 ---@param session? table Target session (defaults to state.current())
 function M.annotate(frame_idx, session)
   session = session or state.current()
-  if not trace.allow_session_update(session) then
-    return
-  end
   if not session then
     vim.notify('Unwind: No active frames to annotate.', vim.log.levels.WARN)
+    return
+  end
+  if session ~= state.current() then
+    vim.notify('Unwind: Open the trace before editing its frames.', vim.log.levels.WARN)
     return
   end
 
@@ -644,17 +645,14 @@ function M.annotate(frame_idx, session)
     return
   end
 
-  local original = state.current()
-  local current_note = committed.note or ''
-
-  ui.prompt_input('Annotate frame', current_note, function(input_text)
-    if state.current() ~= original or not trace.allow_session_update(session) then
+  ui.prompt_input('Annotate frame', trace.annotation_note(session, committed) or '', function(input_text)
+    if state.current() ~= session then
       return
     end
-
-    local root = session.root or state.get_root()
-    local saved_sessions = state.ensure_sessions_loaded(root)
-    session_actions.annotate_frame_by_key(session, key, input_text, saved_sessions)
+    local _, frame = frame_model.find(session.raw_frames, key)
+    if frame then
+      trace.stage_annotation(session, frame, input_text)
+    end
   end)
 end
 
@@ -689,12 +687,10 @@ function M.prompt_save_session(session)
 end
 
 --- Add current source location to active session
----@param opts? { position?: "after_active"|"before_active"|"end", index?: number }
+---@param opts? { position?: "after_active"|"before_active"|"end", index?: number,
+---  draft_row?: integer, draft_tick?: integer }
 function M.add_current_location(opts)
   local session = state.current()
-  if not trace.allow_session_update(session) then
-    return
-  end
   opts = opts or {}
   local insert_idx = opts.index
   local frame_count = #(session and session.raw_frames or {})
@@ -720,8 +716,6 @@ function M.add_current_location(opts)
   end
 
   local root = state.get_root()
-  local saved_sessions = state.ensure_sessions_loaded(root)
-
   local cursor = vim.api.nvim_win_get_cursor(0)
   local row = cursor[1]
   local col = cursor[2] + 1
@@ -781,41 +775,15 @@ function M.add_current_location(opts)
     end
   end
 
-  local ok, err = sessions.add_frame(session, frame_data, insert_idx, saved_sessions, true)
-  if not ok then
-    vim.notify('Unwind: Failed to add location: ' .. tostring(err or 'persistence error'), vim.log.levels.ERROR)
+  local draft_buf = opts.draft_row and trace.get()
+  if state.current() ~= session or (opts.draft_row and not (
+    draft_buf and vim.api.nvim_buf_get_changedtick(draft_buf) == opts.draft_tick
+  )) then
     return
   end
-
-  if state.current() ~= session then
-    return
+  if trace.stage_location(session, frame_data, insert_idx, opts.draft_row) then
+    vim.notify('Unwind: Location staged. Press = in the trace to sync.', vim.log.levels.INFO)
   end
-
-  local buffer_mod = require('unwind.buffer')
-
-  if not sidebar.is_open() then
-    -- Only open sidebar if the unwind buffer is not already visible in any window
-    local unwind_buf = buffer_mod.get_or_create()
-    local buf_winid = vim.fn.bufwinid(unwind_buf)
-    if buf_winid == -1 then
-      sidebar.open(session)
-    else
-      buffer_mod.render(session, unwind_buf)
-    end
-  else
-    sidebar.render(session)
-  end
-
-  if session.active_index > 0 then
-    M.jump_to_frame(session.active_index)
-  else
-    decorator.clear()
-  end
-
-  vim.notify(
-    string.format('Unwind: Added location %s:%d to session.', frame_data.file or frame_data.path, frame_data.line),
-    vim.log.levels.INFO
-  )
 end
 
 --- Select two persisted sessions without activating either one.
@@ -883,7 +851,7 @@ local function reload_saved_sessions(root)
           end
         end
       end
-      if replacement then
+      if replacement and active then
         replacement.active_index = active.active_index
         session_actions.rebuild_projection(replacement, M.config)
         revisions.refresh(replacement, git.context())
@@ -965,7 +933,7 @@ function M.menu()
       local total_count = s.raw_frames and #s.raw_frames or 0
       -- Match what activation would resolve without changing the cached trace.
       local project_count =
-        sessions.get_project_frame_count(s, root, M.config.ignore_patterns, s ~= session and resolution)
+        sessions.get_project_frame_count(s, root, M.config.ignore_patterns, s ~= session and resolution or nil)
       local sz, is_exact = sessions.get_size(s)
       local sz_str
       if is_exact then
@@ -1001,6 +969,9 @@ function M.menu()
       end
     end,
     on_edit_note = function()
+      if not session then
+        return
+      end
       ui.open_input(function(text)
         if state.current() ~= session then
           vim.notify('Unwind: The active session changed while editing the note.', vim.log.levels.WARN)
@@ -1109,32 +1080,26 @@ end
 
 --- Move a frame in session
 function M.move_frame_in_session(session, from_idx, to_idx)
-  if not trace.allow_session_update(session) then
-    return
+  if session and state.current() == session then
+    return session_actions.move_frame_in_session(session, from_idx, to_idx)
   end
-  local root = session and session.root or state.get_root()
-  local saved_sessions = state.ensure_sessions_loaded(root)
-  session_actions.move_frame_in_session(session, from_idx, to_idx, saved_sessions, M.config)
+  return false
 end
 
 --- Replace a frame in session
 function M.replace_frame_in_session(session, frame_idx)
-  if not trace.allow_session_update(session) then
+  if not session or state.current() ~= session then
     return
   end
-  local root = session and session.root or state.get_root()
-  local saved_sessions = state.ensure_sessions_loaded(root)
-  session_actions.replace_frame_in_session(session, frame_idx, saved_sessions, M.config)
+  session_actions.replace_frame_in_session(session, frame_idx)
 end
 
 --- Remove a frame from a session
 function M.delete_frame_from_session(session, frame_idx)
-  if not trace.allow_session_update(session) then
-    return
+  if session and state.current() == session then
+    return session_actions.delete_frame_from_session(session, frame_idx)
   end
-  local root = session and session.root or state.get_root()
-  local saved_sessions = state.ensure_sessions_loaded(root)
-  session_actions.delete_frame_from_session(session, frame_idx, saved_sessions, M.config)
+  return false
 end
 
 --- Refresh file availability. The command can defer external probes.
@@ -1224,36 +1189,9 @@ local function revision_frame(session, index)
   return frame
 end
 
-function M.show_location(index)
-  local session = state.current()
-  local frame = revision_frame(session, index)
-  if not frame then
-    return
-  end
-  local status = revisions.check(session, frame, git.context())
-  if revisions.update_status(session, frame, status) then
-    session_actions.refresh_active_presentation(session)
-  end
-  local details = {
-    string.format('Unwind: Recorded location %s:%d:%d', frame.path or frame.file, frame.line or 1, frame.col or 1),
-    'Runtime revision: ' .. (session.runtime_sha or 'unknown'),
-  }
-  vim.list_extend(details, revisions.location_details(session, frame, status))
-  if not status.recorded and not session.checkout_revisions and not frame.checkout then
-    table.insert(details, 'Recorded checkout: unknown')
-  end
-  if status.stale then
-    table.insert(
-      details,
-      'Place the cursor at the intended source and run :UnwindReplace ' .. (index or session.active_index) .. '.'
-    )
-  end
-  vim.notify(table.concat(details, '\n'), vim.log.levels.INFO)
-end
-
 function M.replace_location(index)
   local session = state.current()
-  if not revision_frame(session, index) then
+  if not revision_frame(session, index) or not session then
     return
   end
   M.replace_frame_in_session(session, index or session.active_index)
@@ -1266,7 +1204,7 @@ function M.get_frames(opts)
   opts = opts or {}
   local session = opts.session or state.current()
   local picker = require('unwind.picker')
-  if needs_visible_projection(session) then
+  if session and needs_visible_projection(session) then
     local projected = vim.deepcopy(session)
     session_actions.rebuild_projection(projected, M.config, nil, true)
     for index, frame in ipairs(projected.raw_frames) do

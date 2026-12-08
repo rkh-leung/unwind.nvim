@@ -31,19 +31,20 @@ Import diagnostics use Neovim notifications. The summary counts retained frames 
 | --- | --- |
 | `open_sidebar()`, `toggle_sidebar()` | Show or toggle the current tab's sidebar for the active trace. |
 | `open_buffer()` | Show the shared trace buffer in the current window. Creates an empty session if needed. |
-| `jump_to_frame(index)` | Select a visible frame by whole-number index. Indices outside the list clamp to the nearest end. Returns two booleans for selection and whether the jump reached the source location. An unavailable, stale, or out-of-range location can leave the frame selected. |
+| `jump_to_frame(index)` | Select a visible frame by whole-number index. Indices outside the list clamp to the nearest end. Returns two booleans for selection and whether the jump reached the source location. A stale frame opens its recorded coordinate when available. |
 | `jump_to_file(index)` | Select the primary frame of a distinct file by whole-number index, clamped to the list bounds. Returns whether a frame was selected. |
 | `next()`, `prev()`, `next_file()`, `prev_file()` | Cycle through visible frames or distinct files. |
-| `add_current_location(opts?)` | Capture the current source location. `opts.position` accepts `after_active`, `before_active`, or `end`. An explicit `opts.index` must be an integer from 1 through the committed frame count plus one, including hidden frames. Invalid indices leave the trace unchanged. |
-| `annotate(index_or_frame?, session?)` | Prompt for a one-line note. Omit the index to use the target session's active frame. A frame table identifies a committed occurrence in that session. Submit an empty note to remove it. The prompt is discarded if the active session changes before submission. |
-| `move_frame_in_session(session, from, to)`, `delete_frame_from_session(session, index)` | Move or remove a committed frame using visible indices. |
-| `replace_frame_in_session(session, index)`, `replace_location(index?)` | Replace a visible frame with the source cursor location. The latter uses the active session and defaults to its active frame. |
-| `show_location(index?)` | Display the recorded location and checkout details for a visible frame or the active frame. |
+| `add_current_location(opts?)` | Stage the current source location. `opts.position` accepts `after_active`, `before_active`, or `end`. An explicit `opts.index` must be an integer from 1 through the committed frame count plus one, including hidden frames. Invalid indices leave the trace unchanged. |
+| `annotate(index_or_frame?, session?)` | Prompt for a one-line note on the active trace. Omit the index to use its active frame. A frame table identifies a committed occurrence in that session. Submit an empty note to stage its removal. Activate a saved trace before annotating it. The prompt is discarded if the active session changes before submission. |
+| `move_frame_in_session(session, from, to)`, `delete_frame_from_session(session, index)` | Stage a move or deletion in the active trace using committed visible indices, even when its draft rows have already moved. A forward move places the source after the destination occurrence, and a backward move places it before. Return `true` when the draft changes, or `false` for an inactive trace, missing draft occurrence, invalid index, or no-op. |
+| `replace_frame_in_session(session, index)`, `replace_location(index?)` | Stage the source cursor location as a replacement for a visible frame in the active session. The latter defaults to the active frame. |
 | `toggle_filter()`, `reapply_filter()` | Toggle vendor filtering or recompute the visible projection from the current filter. |
 | `refresh_availability(interactive?)` | Recheck path resolution and checkout details. Pass `true` to allow probes and larger reviews to run in the background. |
 | `ruby_info()` | Show Ruby environment and source discovery diagnostics. |
 
-Frame edits operate on committed rows. Resolve staged trace edits before an action that changes the rows or switches sessions. Source and frame coordinates are one-based, with byte columns.
+Frame indices refer to committed rows. Frame edits update the draft only. Use `=` or `:w` from any trace view to commit them, or `Backspace` to discard them. Sync writes a saved session to disk and publishes `session_changed` after the commit. Source and frame coordinates are one-based, with byte columns.
+
+Reopening an annotation prompt prepopulates the staged note when one exists. A failed sync preserves the draft and leaves the committed frame and saved session unchanged. Retry sync to save the draft or discard it from the trace view.
 
 ## Search and reports
 
@@ -51,7 +52,7 @@ Frame edits operate on committed rows. Resolve staged trace edits before an acti
 | --- | --- |
 | `get_frames(opts?)` | Return normalized items for the active session or `opts.session`. Set `opts.all` to include hidden frames. A saved filtered trace can be queried before activation. Returns an empty list without a session. |
 | `search(opts?)` | Search committed frames in the active session. Accepts `all`, `picker`, and `picker_opts`. Per-call picker options override the setup options. |
-| `quickfix()` | Populate and open Neovim's quickfix list for the current frame view. Honors `autoread` for outdated clean buffers. Stale, unavailable, or out-of-range rows retain their display text without a jump target. |
+| `quickfix()` | Populate and open Neovim's quickfix list for the current frame view. Honors `autoread` for outdated clean buffers. Stale rows can jump to their recorded coordinates when available. |
 | `export(session?, opts?, interactive?)` | Open a Markdown buffer. Defaults to the active session. `opts.mode` is `full` or `compact`. `opts.scope` is `all` or `visible`. Full defaults to all committed frames and compact defaults to visible committed frames. `opts.fallback_context_lines` overrides the setup value. Returns the buffer number on immediate success, `-1` if no report buffer can be opened, or `nil` when deferred. Use `:UnwindExport mcp` for attachment inspection. |
 
 Queries and visible exports for an inactive filtered saved trace build a temporary projection using the current path mappings and ignore patterns. They leave the saved trace unchanged.

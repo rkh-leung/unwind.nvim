@@ -74,10 +74,6 @@ local function frame_index(args, action)
   end
 end
 
-vim.api.nvim_create_user_command('UnwindLocation', function(opts)
-  frame_index(opts.args, require('unwind').show_location)
-end, { nargs = '?', desc = 'Show frame checkout and source discrepancies' })
-
 vim.api.nvim_create_user_command('UnwindReplace', function(opts)
   frame_index(opts.args, require('unwind').replace_location)
 end, { nargs = '?', desc = 'Replace a frame with the current source location' })
@@ -153,10 +149,11 @@ end, {
     until command == ''
 
     local choices = {}
-    local args = parsed.args
+    local args = parsed.args or {}
+    local mode = args[1]
     if #args == 0 then
       choices = vim.list_extend(vim.deepcopy(export_modes), export_scopes)
-    elseif #args == 1 and (args[1] == 'full' or args[1] == 'compact') then
+    elseif #args == 1 and mode and (mode == 'full' or mode == 'compact') then
       choices = export_scopes
     end
     return vim.tbl_filter(function(choice)

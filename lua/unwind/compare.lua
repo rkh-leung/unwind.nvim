@@ -123,7 +123,7 @@ local function align_runs(left, right, left_positions, right_positions, matches)
     return nil
   end
   local right_runs, by_key = runs(right, right_positions)
-  if not right_runs then
+  if not right_runs or not by_key then
     return nil
   end
   local candidates = {}
@@ -440,7 +440,7 @@ function M.open(baseline, comparison)
         group = 'Title'
       end
       if group then
-        vim.api.nvim_buf_add_highlight(buf, ns, group, index - 1, 0, -1)
+        vim.api.nvim_buf_set_extmark(buf, ns, index - 1, 0, { end_row = index, hl_group = group })
       end
     end
   end

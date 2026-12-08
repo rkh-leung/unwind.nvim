@@ -337,7 +337,7 @@ function M.build(session, opts, checkouts, work)
           row.issue = failure and failure.message or (extracted and extracted.warning)
         end
         local parser_failure = failure and failure.kind == 'parser'
-        if parser_failure and not reported_parser_warnings[failure.message] then
+        if failure and parser_failure and not reported_parser_warnings[failure.message] then
           table.insert(warnings, extracted and extracted.warning or failure.message)
           reported_parser_warnings[failure.message] = true
         end

@@ -7,6 +7,7 @@ local unwind = require('unwind')
 local state = require('unwind.state')
 local sessions = require('unwind.sessions')
 local sidebar = require('unwind.sidebar')
+local annotation = require('tests.helpers.annotation')
 local cases = {}
 
 local function project(root, text)
@@ -18,6 +19,11 @@ end
 
 local function trace(lines)
   return assert(unwind.ingest(table.concat(lines, '\n')))
+end
+
+local function sync(session)
+  local buffer = require('unwind.buffer')
+  return buffer.synchronize(buffer.get(), session, { skip_confirm = true })
 end
 
 local function press(key)
@@ -40,6 +46,8 @@ cases.root = function(root)
   vim.cmd.edit(b .. '/source.lua')
   vim.cmd.UnwindAdd()
   local second = state.current()
+  assert(second.root == b and #second.raw_frames == 0, 'first capture stays staged')
+  assert(sync(second))
   assert(second.root == b and second.raw_frames[1].file == 'source.lua', 'Manual capture inherited project A')
   assert(sessions.save_working(second, 'Project B', state.ensure_sessions_loaded(b), b))
   assert(#sessions.load(a) == 1 and sessions.load(a)[1].name == 'Project A')
@@ -59,6 +67,7 @@ cases.reentry = function()
   for _, scenario in ipairs({
     {
       command = 'UnwindAdd',
+      staged = true,
       committed = function(session)
         return #session.raw_frames == 3
       end,
@@ -71,6 +80,7 @@ cases.reentry = function()
     },
     {
       command = 'UnwindReplace 2',
+      staged = true,
       committed = function(session)
         return session.raw_frames[2].origin == 'manual'
       end,
@@ -85,6 +95,10 @@ cases.reentry = function()
       end
     end)
     vim.cmd(scenario.command)
+    if scenario.staged then
+      assert(state.current() == first and not scenario.committed(first))
+      assert(sync(first))
+    end
     unwind.off_event('session_changed', listener)
     assert(scenario.committed(first), scenario.command .. ': original mutation did not commit')
     assert(state.current() == second, scenario.command .. ': callback did not switch sessions')
@@ -96,8 +110,11 @@ end
 
 cases.filter = function()
   local session = trace({ 'source.lua:1', 'vendor/bundle/helper.lua:1', 'source.lua:1' })
-  assert(sessions.set_frame_note(session, 1, 'First occurrence'))
-  assert(sessions.set_frame_note(session, 3, 'Second occurrence'))
+  unwind.annotate(1)
+  annotation.submit('First occurrence')
+  unwind.annotate(3)
+  annotation.submit('Second occurrence')
+  assert(sync(session))
   local selected = session.raw_frames[3]
   vim.cmd.UnwindPrev()
   assert(session.frames[session.active_index] == selected)
@@ -119,9 +136,105 @@ cases.index = function()
     assert(vim.deep_equal(session.raw_frames, before), 'Invalid index mutated the trace: ' .. arg)
   end
   vim.cmd('UnwindAdd 3')
-  assert(#session.raw_frames == 3 and session.raw_frames[3].origin == 'manual')
   vim.cmd.UnwindAdd()
-  assert(#session.raw_frames == 4 and session.raw_frames[4].origin == 'manual')
+  assert(vim.deep_equal(session.raw_frames, before), 'both additions stay staged until sync')
+  assert(sync(session))
+  assert(#session.raw_frames == 4 and session.raw_frames[2].origin == 'manual')
+  assert(session.raw_frames[4].origin == 'manual')
+end
+
+cases.paste = function()
+  local old = trace({ 'other.lua:1' })
+  for _, name in ipairs({ 'UnwindFile', 'UnwindInput', 'UnwindFind', 'UnwindRuntimeRevision', 'UnwindLocation' }) do
+    assert(not api.nvim_get_commands({ builtin = false })[name], name .. ' must stay retired')
+  end
+  assert(not unwind.set_runtime_revision and not unwind.show_location)
+  vim.cmd.Unwind()
+  local canceled = api.nvim_get_current_buf()
+  api.nvim_buf_set_lines(canceled, 0, -1, false, { 'source.lua:3' })
+  vim.cmd('normal q')
+  assert(not api.nvim_buf_is_valid(canceled) and state.current() == old)
+
+  vim.cmd.Unwind()
+  local input = api.nvim_get_current_buf()
+  assert(api.nvim_buf_get_name(input):find('unwind://input/', 1, true))
+  local commands = api.nvim_buf_get_commands(input, {})
+  assert(not commands.W and not commands.Write, 'the paste editor uses the standard write command')
+  api.nvim_buf_set_lines(input, 0, -1, false, { 'source.lua:2' })
+  vim.cmd.write()
+  assert(vim.wait(1000, function()
+    return state.current() and not api.nvim_buf_is_valid(input)
+  end))
+  assert(state.current().raw_frames[1].line == 2)
+  vim.cmd.Unwind()
+  local via_key = api.nvim_get_current_buf()
+  api.nvim_buf_set_lines(via_key, 0, -1, false, { 'source.lua:3' })
+  vim.cmd([[execute "normal \<C-s>"]])
+  assert(vim.wait(1000, function()
+    return not api.nvim_buf_is_valid(via_key)
+  end))
+  assert(state.current().raw_frames[1].line == 3)
+end
+
+cases.edit_draft = function(root)
+  local session = trace({ 'source.lua:1', 'source.lua:2' })
+  assert(sessions.save_working(session, 'Draft', state.ensure_sessions_loaded(root), root))
+  sidebar.open(session)
+  local win = assert(sidebar.get_sidebar_win())
+  local source_win = api.nvim_get_current_win()
+  api.nvim_win_set_cursor(source_win, { 3, 0 })
+  assert(unwind.move_frame_in_session(session, 2, 1))
+  local function edit_row(row, key)
+    api.nvim_set_current_win(win)
+    api.nvim_win_set_cursor(win, { row, 0 })
+    vim.cmd('normal ' .. key)
+  end
+  edit_row(1, 'a')
+  annotation.submit('Moved frame note')
+  edit_row(1, 'e')
+  edit_row(1, 'o')
+  edit_row(2, 'a')
+  annotation.submit('Draft addition note')
+  api.nvim_win_set_cursor(source_win, { 2, 0 })
+  edit_row(2, 'e')
+  edit_row(2, 'O')
+  assert(#session.raw_frames == 2 and not session.raw_frames[2].note)
+  local saved = sessions.load(root)[1]
+  assert(#saved.raw_frames == 2 and saved.raw_frames[2].line == 2)
+  assert(sync(session))
+  saved = sessions.load(root)[1]
+  assert(#saved.raw_frames == 4)
+  assert(saved.raw_frames[1].line == 3 and saved.raw_frames[1].note == 'Moved frame note')
+  assert(saved.raw_frames[2].line == 2 and not saved.raw_frames[2].note)
+  assert(saved.raw_frames[3].line == 2 and saved.raw_frames[3].note == 'Draft addition note')
+  assert(saved.raw_frames[4].line == 1)
+end
+
+cases.saved_menu = function(root)
+  local session = trace({ 'source.lua:1' })
+  assert(sessions.save_working(session, 'Saved trace for menu', state.ensure_sessions_loaded(root), root))
+  local function select_saved(name)
+    local previous = api.nvim_get_current_buf()
+    vim.cmd.UnwindMenu()
+    assert(vim.wait(1000, function() return api.nvim_get_current_buf() ~= previous end))
+    local selected
+    for row, line in ipairs(api.nvim_buf_get_lines(0, 0, -1, false)) do
+      if line:find('Saved Sessions', 1, true) then
+        selected = true
+      elseif selected and line:find(name, 1, true) then
+        api.nvim_win_set_cursor(0, { row, 0 })
+        return
+      end
+    end
+    error('Saved session row missing: ' .. name)
+  end
+  select_saved('Saved trace for menu')
+  vim.cmd('normal r')
+  annotation.submit('Renamed through menu')
+  assert(sessions.load(root)[1].name == 'Renamed through menu')
+  select_saved('Renamed through menu')
+  vim.cmd('normal d')
+  assert(#sessions.load(root) == 0 and state.current() == nil)
 end
 
 cases.selector = function()
@@ -263,7 +376,10 @@ local requested = vim.env.UNWIND_COMMAND_CASE
 assert(not requested or cases[requested], 'Unknown UNWIND_COMMAND_CASE: ' .. tostring(requested))
 local isolated = env.setup_isolated_env()
 local checkout = vim.fn.getcwd()
-for _, name in ipairs({ 'root', 'reentry', 'filter', 'index', 'selector', 'replacement', 'keymaps' }) do
+local workflows = {
+  'root', 'reentry', 'filter', 'index', 'paste', 'edit_draft', 'saved_menu', 'selector', 'replacement', 'keymaps',
+}
+for _, name in ipairs(workflows) do
   if not requested or requested == name then
     print('--> Command workflow: ' .. name)
     unwind.clear()

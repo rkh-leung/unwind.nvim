@@ -62,6 +62,38 @@ local function runtime_anchor(session, frame, checkout, ctx)
   end
 end
 
+local function runtime_shift(session, frame, checkout, path, historical, ctx, from_buffer)
+  local line = frame.line or 1
+  local old_before = git.runtime_line(checkout.repo, session.runtime_sha, checkout.path, line - 1, ctx)
+  local old_after = git.runtime_line(checkout.repo, session.runtime_sha, checkout.path, line + 1, ctx)
+  local before, after = git.hash_line(old_before), git.hash_line(old_after)
+  if not before or not after then
+    return
+  end
+  -- Require both neighbors and a unique match close to the recorded location.
+  local match
+  for candidate = math.max(2, line - 12), line + 12 do
+    if git.anchor(path, candidate, ctx, from_buffer) == historical
+      and git.anchor(path, candidate - 1, ctx, from_buffer) == before
+      and git.anchor(path, candidate + 1, ctx, from_buffer) == after
+    then
+      if match then
+        return
+      end
+      match = candidate
+    end
+  end
+  return match
+end
+
+function M.relocation_anchor(session, frame, ctx)
+  local historical, available = runtime_anchor(session, frame, frame.checkout, ctx)
+  if available then
+    return historical
+  end
+  return frame.source_anchor
+end
+
 function M.prefetch_runtime(session, ctx, checkpoint)
   if not (session.runtime_sha and ctx.available) then
     return
@@ -144,7 +176,7 @@ function M.capture(session, frame, ctx)
   local outdated = git.outdated(path, ctx) or nil
   local root = git.root(vim.fs.dirname(path), ctx)
   local repo = root and git.repository(root, ctx)
-  if not repo or not repo.revision then
+  if not root or not repo or not repo.revision then
     local checkout = (unsaved or outdated) and { unsaved = unsaved or nil, outdated = outdated } or nil
     return checkout, nil, capture_anchors(session, frame, checkout, path, ctx, from_buffer)
   end
@@ -245,7 +277,13 @@ function M.check(session, frame, ctx)
     if not historical then
       status.stale, status.reason = true, 'Recorded line is outside the source at the runtime revision.'
     elseif historical ~= local_anchor then
-      status.stale, status.reason = true, 'Source text at the recorded line differs from the runtime revision.'
+      local shifted = not frame.method_anchor
+        and capture and runtime_shift(session, frame, capture, target, historical, ctx, from_buffer)
+      if shifted then
+        status.line, status.source_path, status.verified_anchor = shifted, target, historical
+      else
+        status.stale, status.reason = true, 'Source text at the recorded line differs from the runtime revision.'
+      end
     else
       status.source_path = target
     end
@@ -327,10 +365,13 @@ end
 
 function M.sync_shift(session, frame, preview, ctx)
   local status = M.check(session, frame, ctx)
-  if status.line ~= preview.line or status.source_path ~= preview.source_path or ctx.modified[status.source_path] then
+  if status.line ~= preview.line or status.source_path ~= preview.source_path
+    or status.verified_anchor ~= preview.verified_anchor or ctx.modified[status.source_path]
+  then
     return nil, 'Source changed after the line was verified. Refresh the trace before syncing.'
   end
   local updated = vim.tbl_extend('force', {}, frame, { line = status.line })
+  updated.source_anchor = status.verified_anchor or frame.source_anchor
   updated.original_location = frame.original_location
     or {
       path = frame.path or frame.file,
@@ -440,7 +481,9 @@ function M.location_details(session, frame, status, omit_reason)
   if status and status.line then
     table.insert(
       details,
-      string.format('Current line: %d (unchanged method). Sync the trace to save the new line.', status.line)
+      ('Current line: %d (%s). Sync the trace to save the new line.'):format(
+        status.line, status.verified_anchor and 'matching runtime source' or 'unchanged method'
+      )
     )
   end
   if frame.original_location then

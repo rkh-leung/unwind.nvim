@@ -102,7 +102,7 @@ end
 --- Ingest a raw plain-text stacktrace string
 ---@param text string
 ---@param config table
----@param activate_fn fun(session: table, capture_context?: table)
+---@param activate_fn fun(session: table, capture_context?: table): boolean?
 ---@return table|nil session
 function M.from_text(text, config, activate_fn, prepare)
   if text == nil or text == '' then
@@ -119,7 +119,7 @@ end
 --- Ingest stacktrace from clipboard register '+'
 --- Always creates a NEW unnamed transient session rather than mutating active session.
 ---@param config table
----@param activate_fn fun(session: table, capture_context?: table)
+---@param activate_fn fun(session: table, capture_context?: table): boolean?
 ---@return table|nil session
 function M.from_clipboard(config, activate_fn, prepare)
   local text = vim.fn.getreg('+')
@@ -134,7 +134,7 @@ end
 ---@param line1 number
 ---@param line2 number
 ---@param config table
----@param activate_fn fun(session: table, capture_context?: table)
+---@param activate_fn fun(session: table, capture_context?: table): boolean?
 function M.from_range(line1, line2, config, activate_fn, prepare)
   local bufnr = vim.api.nvim_get_current_buf()
   local last_line = vim.api.nvim_buf_line_count(bufnr)
@@ -152,7 +152,7 @@ end
 
 --- Ingest stacktrace from visual selection range
 ---@param config table
----@param activate_fn fun(session: table, capture_context?: table)
+---@param activate_fn fun(session: table, capture_context?: table): boolean?
 function M.from_selection(config, activate_fn, prepare)
   local mode = vim.fn.mode()
   if mode:find('[vV\22]') then
@@ -199,7 +199,7 @@ end
 --- Ingest stacktrace from a file path
 ---@param filepath string
 ---@param config table
----@param activate_fn fun(session: table, capture_context?: table)
+---@param activate_fn fun(session: table, capture_context?: table): boolean?
 function M.from_file(filepath, config, activate_fn, prepare)
   if type(filepath) ~= 'string' or filepath == '' then
     vim.notify('Unwind: File path must be a nonempty string.', vim.log.levels.ERROR)

@@ -38,8 +38,8 @@ Open Neovim in the checkout you want to debug. A new import or manual investigat
 
 - **From a stacktrace.** Copy the trace and press `<leader>c`, or run `:UnwindClipboard`. Unwind creates an untitled session, opens the sidebar, and selects the first frame. Python traceback blocks are presented innermost first.
 - **From a file or selection.** Run `:Unwind /tmp/trace.txt`, or visually select trace lines and run `:'<,'>UnwindSelection`. The selection command also accepts an explicit line range.
-- **From pasted text.** Run `:Unwind`, paste the trace, then submit with `Ctrl-s` or `:w`. The paste window also accepts `:W` and `:Write`. In normal mode, press `q` or `Esc` to cancel. Run `:UnwindSidebar` to show the new session if the sidebar was closed.
-- **From source.** Run `:UnwindAdd` in a file to record your location. With no active session, it also creates an untitled session. To open an empty session first, press `<leader>w` and select **New debugging session**.
+- **From pasted text.** Run `:Unwind`, paste the trace, then submit with `Ctrl-s` or `:w`. In normal mode, press `q` or `Esc` to cancel. Run `:UnwindSidebar` to show the new session if the sidebar was closed.
+- **From source.** Run `:UnwindAdd` in a file to stage your location. With no active session, it creates an untitled trace. Press `=` or run `:w` in the trace to commit the addition.
 
 Larger imports review sources in the background before opening the trace. Keep the originating window and buffer current until the review finishes.
 
@@ -61,26 +61,26 @@ These normal-mode keys also work in `:UnwindBuffer`.
 | --- | --- |
 | `?` | Open the shortcut guide. Close the guide with `Esc`, `q`, or `?`. |
 | `Enter` | Open the frame under the cursor. |
-| `o` / `O` | Add the source window's location after or before the selected frame. |
-| `e` | Replace the selected frame with the source window's location. |
-| `a` | Add or edit a single-line note. Submit an empty note to remove it. A `●` marks an annotated row. |
+| `o` / `O` | Stage the source window's location after or before the selected frame. |
+| `e` | Stage a replacement at the source window's location. |
+| `a` | Stage a single-line note. Submit an empty note to remove it. A `●` marks an annotated row. |
 | `/` or `<leader>f` | Search frames with the configured picker. |
 | `r` | Recheck file availability and source resolution. |
-| `g?` | Inspect the selected frame's recorded location and checkout. |
+| `R` | [Review and stage repairs in bulk](#repair-stale-frames-in-bulk). |
 | `s` | Name and save an untitled session. Rename a saved session in the session manager. |
 | `E` | Open a Markdown investigation export. |
 | `=` or `:w` | Review and sync staged edits and verified line updates. |
 | `Backspace` (`<BS>`) | Discard staged edits. |
 | `q` | Close this trace view. When the last view has staged changes, the prompt defaults to **Keep staged**. |
 
-From a source window, `:UnwindAddBefore` and `:UnwindAddAfter` insert beside the active frame. Use `:UnwindAdd 3` to insert at position 3 in the full committed order, including hidden frames. An explicit index must be a whole number from 1 through the committed frame count plus one. Omit it to use the configured insertion position.
+From a source window, `:UnwindAddBefore` and `:UnwindAddAfter` stage a frame beside the active frame. Use `:UnwindAdd 3` to stage an insertion at position 3 in the full committed order, including hidden frames. An explicit index must be a whole number from 1 through the committed frame count plus one. Omit it to use the configured insertion position.
 
 ### Stage changes and sync across tabs
 
 1. Focus the sidebar. Use `dd` to stage a deletion, cut and paste with `dd` and `p` to reorder, or use `yyp` to duplicate a frame. You can also insert a line such as `src/worker.lua:42` with `i` or `A` on a blank row. To create a blank row, use `:put =''`.
-2. Check for `[+]` in the header. The footer switches to the sync and discard shortcuts while edits are staged. Use normal Vim undo and redo while editing.
+2. Check for `[+]` in the header. Additions, annotations, replacements, and Lua frame moves and deletions all use the same staged trace as native row edits. Use normal Vim undo and redo while editing. Use `a`, `e`, `o`, and `O` on the draft without syncing first.
 3. To continue in another tab, toggle the sidebar there with `:UnwindSidebar`. The staged rows are shared. You can hide a sidebar with the same command and reopen it later.
-4. Press `=` or run `:w` in any trace view. The confirmation lists additions, deletions, duplicates, reordering, and verified line updates. Choose **Sync**, **Discard**, or **Cancel**. Set `confirm_sync = false` to apply edits directly.
+4. Press `=` or run `:w` in any trace view to commit the edits and write a saved session to disk. The confirmation lists additions, deletions, duplicates, reordering, and verified line updates. Choose **Sync**, **Discard**, or **Cancel**. Set `confirm_sync = false` to skip the confirmation at sync time.
 
 When the vendor filter is enabled, synchronization preserves hidden frames. Refresh updates file availability while preserving staged text. Resolve staged edits before switching sessions, clearing the active session, changing the filter, or running an action that changes the committed rows.
 
@@ -165,13 +165,28 @@ Recorded-line checks work with imported stack traces such as Raygun's copied tra
 
 If lines are added or removed around an unchanged named method, the sidebar shows the verified current line with a `~` suffix, such as `:42~`. Source writes in Neovim, reopening the trace, and `:UnwindRefresh` can reveal the shift. Navigation and quickfix use the verified line. Press `=` or run `:w` in the trace buffer to save the coordinate. Sync rechecks the written source and retains the first recorded location. Exports report pending shifts and include current source for those frames once you sync them. Saved comparison uses committed coordinates.
 
-Verification uses exact Tree-sitter method and line fingerprints in the same file, with a supported parser and a source file up to 256 KiB. It works outside Git and requires no Git plugin. Older frames without a method fingerprint keep their recorded-line checks. Capture or replace a frame to start tracking its method.
+Verification uses exact Tree-sitter method and line fingerprints in the same file, with a supported parser and a source file up to 256 KiB. It works outside Git and requires no Git plugin. When a runtime SHA is available, Unwind can also verify a nearby shift without a parser when the recorded line and both adjacent lines match at one location. Ambiguous or changed source stays stale. Capture or replace a frame to start tracking its method.
 
-Use `:UnwindLocation [frame]` or `g?` to inspect the recorded location. A red `Stale` label at the start of a frame marks a recorded line that needs review. For an edited or ambiguous method, or a move to another file, put the source cursor at the intended line and column and run `:UnwindReplace [frame]`, or select the row in the sidebar and press `e`. Frame numbers refer to the visible trace and default to the active frame. Replacement keeps the annotation and original recorded location and captures the new checkout. A refactor into another module follows the same workflow.
+A red `Stale` label marks a recorded location that needs review. Enter and quickfix can still open the recorded line when the file and line are available. Press `R` to review unresolved locations in bulk. Verified line shifts already use the updated coordinate. If a captured method changes and Unwind cannot verify the move, the row stays stale until you provide a destination.
+
+To choose the replacement yourself, place the source cursor at the intended line and column, then run `:UnwindReplace [frame]` or press `e` on that sidebar row. Frame numbers refer to the visible trace and default to the active frame. Press `=` or run `:w` in the trace to save the edit, or press `Backspace` to discard it. A committed replacement preserves the original recorded location and annotation.
 
 Git supplies the current SHA and branch once per repository per checkout check. Source discrepancies use the current file or loaded edits. Saved comparisons use the recorded snapshots alone.
 
 With a trace active, run `:checkhealth unwind` to see whether Neovim can load its language parsers. For a Java and Ruby trace, run `:TSInstall java ruby` if you use `nvim-treesitter`, then rerun the export once installation finishes. Full export uses context excerpts when a method can't be extracted.
+
+### Repair stale frames in bulk
+
+1. **Open the repair buffer.** Press `R` in the sidebar or the trace view opened by `:UnwindBuffer`. The editable buffer lists stale and missing frames, including hidden frames, alongside any repairs you already staged. The numbers refer to the full trace order.
+2. **Review the populated rows.** An uncommented row contains a proposed or staged destination, highlighted like an added line in a Git diff. After the inline `#`, the recorded location uses removed-line highlighting and is followed by the match details. Unwind proposes a unique matching source line or declaration in the same file. A row starting with `#` shows a recorded location that needs a destination.
+
+   ```text
+   2    lua/unwind/init.lua:480:1    # lua/unwind/init.lua:467:1 · matching declaration
+   ```
+
+   This row proposes moving frame 2 from line 467 to line 480. Leave the row as is to accept it, edit the destination to choose another local `file:line:column`, or delete the row with `dd` to skip it. To repair a commented row, remove its leading `#` and replace the recorded coordinates with the intended destination.
+3. **Stage and revise.** Run `:w` in the repair buffer to stage the batch and return to the trace. Press `R` again before syncing to change a staged destination or repair more frames. Skipping a row leaves its current draft state as is. Press `q` to close the repair buffer and discard edits to that batch.
+4. **Sync the trace.** Press `=` or run `:w` in the trace buffer to commit the staged repairs. Press `Backspace` there to discard them. Sync writes an already saved session to disk. For an untitled trace, press `s` afterward to name and save it.
 
 ## Command reference
 
@@ -184,7 +199,7 @@ See the [command audit](doc/command-audit.md) for each command's role, overlap, 
 | `:UnwindClipboard` | `<leader>c` | Import the `+` register into a new session. |
 | `:Unwind [file]` | | Import a file, or open the paste window without an argument. |
 | `:[range]UnwindSelection` | | Import selected or explicitly ranged lines. |
-| `:UnwindAdd [index]` | | Add a source location at the configured or specified position. |
+| `:UnwindAdd [index]` | | Stage a source location at the configured or specified position. |
 | `:UnwindAddBefore` / `:UnwindAddAfter` | | Insert beside the active frame. |
 | `:UnwindSidebar` | | Toggle the current tab's sidebar. |
 | `:UnwindBuffer` | | Show the trace in the current window. |
@@ -202,8 +217,7 @@ See the [command audit](doc/command-audit.md) for each command's role, overlap, 
 | `:UnwindWalkthroughStart` | | Select and publish frames for an external MCP host. |
 | `:UnwindWalkthroughOpen [exchange-id]` | | Open a draft from an approved external exchange. |
 | `:UnwindWalkthroughClose [exchange-id]` | | Remove an approved external exchange. |
-| `:UnwindLocation [frame]` | | Show the recorded checkout and source discrepancies. |
-| `:UnwindReplace [frame]` | | Replace a frame with the current source cursor location. |
+| `:UnwindReplace [frame]` | | Stage a replacement at the current source cursor. |
 | `:UnwindRubyInfo` | | Show Ruby environment diagnostics. |
 | `:UnwindClear` | | Clear the active session and source decorations. |
 

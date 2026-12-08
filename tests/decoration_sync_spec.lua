@@ -18,6 +18,7 @@ local function assert_true(val, msg)
 end
 
 local unwind = require('unwind')
+local trace_buffer = require('unwind.buffer')
 local decorator = require('unwind.decorator')
 local sessions = require('unwind.sessions')
 local state = require('unwind.state')
@@ -75,7 +76,8 @@ do
   assert_true(vl1[1][1][1]:find('Step 1/2: step1') ~= nil, 'initial step is 1/2')
 
   -- Move frame 1 down to 2
-  unwind.move_frame_in_session(s, 1, 2)
+  assert_true(unwind.move_frame_in_session(s, 1, 2))
+  assert_true(trace_buffer.synchronize(trace_buffer.get(), s, { skip_confirm = true }))
   assert_eq(s.active_index, 2, 'active index followed moved frame to 2')
 
   local vl1_after = get_virtual_lines(buf1)
@@ -83,7 +85,8 @@ do
   assert_true(vl1_after[1][1][1]:find('Step 2/2: step1') ~= nil, 'header updated to Step 2/2 after move')
 
   -- Move frame 2 back up to 1
-  unwind.move_frame_in_session(s, 2, 1)
+  assert_true(unwind.move_frame_in_session(s, 2, 1))
+  assert_true(trace_buffer.synchronize(trace_buffer.get(), s, { skip_confirm = true }))
   assert_eq(s.active_index, 1, 'active index followed moved frame back to 1')
   local vl1_revert = get_virtual_lines(buf1)
   assert_true(vl1_revert[1][1][1]:find('Step 1/2: step1') ~= nil, 'header updated back to Step 1/2')
@@ -123,7 +126,8 @@ do
 
   -- Move frame 3 to 1 (frames become: third, first, second)
   -- Active frame "second" is now at index 3
-  unwind.move_frame_in_session(s, 3, 1)
+  assert_true(unwind.move_frame_in_session(s, 3, 1))
+  assert_true(trace_buffer.synchronize(trace_buffer.get(), s, { skip_confirm = true }))
   assert_eq(s.active_index, 3, 'active index shifted to 3')
 
   local vl_after = get_virtual_lines(buf)
@@ -304,7 +308,7 @@ do
   assert_true(s.raw_frames[1].location_status.stale)
   vim.cmd.UnwindQuickfix()
   local item = vim.fn.getqflist()[1]
-  assert_eq(item.valid, 0)
+  assert_eq(item.valid, 1)
   assert_true(item.text:find('[STALE]', 1, true))
   vim.cmd.cclose()
 

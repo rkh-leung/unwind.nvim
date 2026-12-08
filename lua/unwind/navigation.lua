@@ -36,7 +36,7 @@ end
 
 local function open_frame(session, frame, index)
   local active = state.current()
-  local review = index and 'Use :UnwindLocation to review it.' or 'Show the frame in the sidebar to review it.'
+  local review = 'Press R in the trace to review repairs.'
   local ctx = git.context()
   ctx.source_only = true
   local target = source.review(session, frame, ctx)
@@ -44,20 +44,13 @@ local function open_frame(session, frame, index)
     get_sidebar().render(session)
   end
   local file = source.file_group(session, frame)
-  if file and target.reason ~= 'stale' then
-    file.available = not target.reason
+  if file then
+    file.available = target.available
   end
-  if target.reason then
+  local path = target.path
+  if not (path and target.available) then
     finish_jump(session, index, frame)
-    local message
-    if target.reason == 'stale' then
-      local warning = target.status.out_of_range and 'Recorded line is outside the source file. '
-        or 'Recorded source changed. '
-      message = warning .. review
-    else
-      message = 'File not found: ' .. tostring(frame.file)
-    end
-    vim.notify('Unwind: ' .. message, vim.log.levels.WARN)
+    vim.notify('Unwind: File not found: ' .. tostring(frame.file) .. '. ' .. review, vim.log.levels.WARN)
     return false
   end
 
@@ -73,8 +66,8 @@ local function open_frame(session, frame, index)
     if target.buffer ~= current then
       ok, err = pcall(vim.api.nvim_set_current_buf, target.buffer)
     end
-  elseif target.path ~= vim.fs.normalize(vim.api.nvim_buf_get_name(current)) then
-    ok, err = pcall(vim.cmd.edit, vim.fn.fnameescape(target.path))
+  elseif path ~= vim.fs.normalize(vim.api.nvim_buf_get_name(current)) then
+    ok, err = pcall(vim.cmd.edit, vim.fn.fnameescape(path))
   end
   if state.current() ~= active then
     return false
@@ -87,12 +80,12 @@ local function open_frame(session, frame, index)
 
   local bufnr = vim.api.nvim_get_current_buf()
   local name = vim.api.nvim_buf_get_name(bufnr)
-  if name == '' or git.cached_path(name, ctx) ~= target.path then
+  if name == '' or git.cached_path(name, ctx) ~= path then
     finish_jump(session, index, frame)
     vim.notify('Unwind: The editor redirected the source jump.', vim.log.levels.WARN)
     return false
   end
-  if source.buffer_outdated(target.path, ctx, {}) then
+  if source.buffer_outdated(path, ctx, {}) then
     finish_jump(session, index, frame)
     vim.notify('Unwind: Reload the source buffer before jumping to the recorded line.', vim.log.levels.WARN)
     return false
@@ -116,12 +109,17 @@ local function open_frame(session, frame, index)
     pcall(vim.api.nvim_win_set_cursor, 0, { target_line, 0 })
   end
 
-  finish_jump(session, index, frame, bufnr, target_line)
+  if target.reason == 'stale' then
+    finish_jump(session, index, frame)
+    vim.notify('Unwind: Opened the recorded line in changed source. ' .. review, vim.log.levels.WARN)
+  else
+    finish_jump(session, index, frame, bufnr, target_line)
+  end
   return true
 end
 
 --- Jump to a specific frame by index in active session
----@param session table
+---@param session table?
 ---@param idx number
 ---@return boolean selected
 ---@return boolean opened
@@ -151,7 +149,7 @@ function M.open_hidden_frame(session, frame)
 end
 
 --- Jump to a specific file by index
----@param session table
+---@param session table?
 ---@param file_idx number
 ---@return boolean success
 function M.jump_to_file(session, file_idx)
@@ -189,7 +187,7 @@ function M.jump_to_file(session, file_idx)
 end
 
 --- Cycle sequentially to next unique file
----@param session table
+---@param session table?
 function M.next_file(session)
   if not session or not session.files or #session.files == 0 then
     vim.notify('Unwind: No active stacktrace files.', vim.log.levels.WARN)
@@ -202,7 +200,7 @@ function M.next_file(session)
 end
 
 --- Cycle sequentially to previous unique file
----@param session table
+---@param session table?
 function M.prev_file(session)
   if not session or not session.files or #session.files == 0 then
     vim.notify('Unwind: No active stacktrace files.', vim.log.levels.WARN)
@@ -215,7 +213,7 @@ function M.prev_file(session)
 end
 
 --- Cycle sequentially to next stack frame
----@param session table
+---@param session table?
 function M.next(session)
   if not session or not session.frames or #session.frames == 0 then
     vim.notify('Unwind: No active stacktrace.', vim.log.levels.WARN)
@@ -228,7 +226,7 @@ function M.next(session)
 end
 
 --- Cycle sequentially to previous stack frame
----@param session table
+---@param session table?
 function M.prev(session)
   if not session or not session.frames or #session.frames == 0 then
     vim.notify('Unwind: No active stacktrace.', vim.log.levels.WARN)
@@ -241,7 +239,7 @@ function M.prev(session)
 end
 
 --- Populate Neovim's quickfix list for frame navigation
----@param session table
+---@param session table?
 function M.quickfix(session)
   if not session or not session.frames or #session.frames == 0 then
     vim.notify('Unwind: No active frames to export.', vim.log.levels.WARN)
@@ -255,10 +253,11 @@ function M.quickfix(session)
 
   for _, frame in ipairs(session.frames) do
     local target = source.review(session, frame, ctx)
-    local outdated = not target.reason and source.buffer_outdated(target.path, ctx, reload_attempted)
+    local path = target.path
+    local outdated = path and target.available and source.buffer_outdated(path, ctx, reload_attempted)
     local out_of_range = (target.status and target.status.out_of_range)
-      or (not (target.reason or outdated) and not source.has_line(target, ctx))
-    local invalid = target.reason or outdated or out_of_range
+      or (target.available and not outdated and not source.has_line(target, ctx))
+    local invalid = not target.available or outdated or out_of_range
 
     local method_text = (frame.method and frame.method ~= '') and ('at ' .. frame.method) or nil
     local raw_text = (frame.raw_line and frame.raw_line ~= '') and frame.raw_line or nil

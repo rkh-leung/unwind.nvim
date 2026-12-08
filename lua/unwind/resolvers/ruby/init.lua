@@ -54,8 +54,15 @@ function M.use_environment(root, env)
 end
 
 --- Public API: resolve a stack frame path to a local Ruby file
+---@class UnwindRubyResolveOptions
+---@field root? string
+---@field force_reload? boolean
+---@field cache? table
+---@field environment? table|false
+---@field git_directories? table
+
 ---@param frame_path string
----@param opts? { root?: string, force_reload?: boolean }
+---@param opts? UnwindRubyResolveOptions
 ---@return table? result { path: string, kind: string, manager: string, resolution: table }
 function M.resolve(frame_path, opts)
   if not frame_path or frame_path == '' then

@@ -94,14 +94,16 @@ function M.review(session, frame, ctx)
   end
 
   local reason
+  local available = on_disk or (buffer and vim.bo[buffer].modified) or false
   if revisions.needs_review(status) then
     reason = 'stale'
-  elseif not (on_disk or (buffer and vim.bo[buffer].modified)) then
+  elseif not available then
     reason = 'missing'
   end
   return {
     path = path,
     buffer = buffer,
+    available = available,
     status = status,
     reason = reason,
     recorded_line = frame.line or 1,
@@ -118,7 +120,7 @@ function M.buffer_outdated(path, ctx, reload_attempted)
   local buf = ctx.buffers[path]
   if reload_attempted and not reload_attempted[path] and vim.api.nvim_get_option_value('autoread', { buf = buf }) then
     reload_attempted[path] = true
-    pcall(vim.cmd, string.format('%dchecktime', buf))
+    pcall(vim.cmd.checktime, { range = { buf } })
     ctx.stale_buffers[path] = nil
     if not vim.api.nvim_buf_is_loaded(buf) then
       ctx.buffers[path] = nil
@@ -151,8 +153,10 @@ function M.has_line(target, ctx)
 end
 
 function M.matches_verified_line(target, frame, text)
-  return not (target.status and target.status.source_path and frame.method_anchor)
-    or (text and vim.fn.sha256((text:gsub('\r$', ''))) == frame.source_anchor)
+  local status = target.status
+  local anchor = status and status.source_path
+    and (status.verified_anchor or (frame.method_anchor and frame.source_anchor))
+  return not anchor or git.hash_line(text) == anchor
 end
 
 return M

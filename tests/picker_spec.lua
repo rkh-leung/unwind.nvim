@@ -180,7 +180,7 @@ do
     end,
   })
   local selected = items[2]
-  unwind.move_frame_in_session(s, 2, 3)
+  assert_true(unwind.move_frame_in_session(s, 2, 3))
   actions.jump(selected)
   assert_eq(s.frames[s.active_index].uid, selected.uid, 'delayed jump follows the frame identity')
   local ui = require('unwind.ui')
@@ -190,11 +190,16 @@ do
   end
   actions.annotate(selected)
   ui.prompt_input = prompt
+  local trace = require('unwind.buffer')
+  assert_eq(s.raw_frames[2].note, nil, 'picker annotation stays staged')
+  assert_true(trace.synchronize(trace.get(), s, { skip_confirm = true }))
   assert_eq(s.raw_frames[3].note, 'Selected frame note')
   assert_eq(s.raw_frames[2].note, nil)
 
   actions.delete(selected)
   actions.delete(selected)
+  assert_eq(#s.frames, 3, 'picker deletion stays staged')
+  assert_true(trace.synchronize(trace.get(), s, { skip_confirm = true }))
   assert_eq(#s.frames, 2)
   assert_eq(s.frames[2].file, 'picker-c.lua')
   local next_session = unwind.ingest('picker-next.lua:1\npicker-other.lua:1')

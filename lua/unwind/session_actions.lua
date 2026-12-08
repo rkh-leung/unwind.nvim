@@ -114,7 +114,7 @@ function M.reapply_filter(session, config)
 end
 
 --- Toggle vendor / library filtering for active session
----@param session table
+---@param session table?
 ---@param saved_sessions table[]
 ---@param config table
 function M.toggle_filter(session, saved_sessions, config)
@@ -192,37 +192,23 @@ function M.refresh_active_presentation(session, trace_already_rendered)
   end
 end
 
---- Move a frame in session (reorder up/down)
----@param session table
----@param from_idx number
----@param to_idx number
----@param saved_sessions table[]
----@param config table
-function M.move_frame_in_session(session, from_idx, to_idx, saved_sessions, config)
-  if not session or not session.frames or not session.frames[from_idx] or not session.frames[to_idx] then
-    return
+--- Stage a move using the committed visible occurrences.
+function M.move_frame_in_session(session, from_idx, to_idx)
+  local visible = session.frames or {}
+  local from, to = visible[from_idx], visible[to_idx]
+  if from and to then
+    return require('unwind.buffer').stage_move(session, from, to, from_idx < to_idx)
   end
-
-  local raw_from = frames.raw_index(session, session.frames[from_idx])
-  local raw_to = frames.raw_index(session, session.frames[to_idx])
-  if raw_from and raw_to then
-    local ok, err = sessions.move_frame(session, raw_from, raw_to, saved_sessions, config)
-    if ok then
-      M.refresh_active_presentation(session)
-    elseif err then
-      vim.notify('Unwind: Failed to move frame: ' .. err, vim.log.levels.ERROR)
-    end
-  end
+  return false
 end
 
 --- Replace a frame in session with current source location
 ---@param session table
----@param frame_idx number
----@param saved_sessions table[]
----@param config table
-function M.replace_frame_in_session(session, frame_idx, saved_sessions, config)
+---@param frame_idx? number
+---@param on_capture? fun(frame: table)
+function M.replace_frame_in_session(session, frame_idx, on_capture)
   local target_frame = session and (session.frames or {})[frame_idx]
-  if not target_frame then
+  if not target_frame and not on_capture then
     return
   end
   local key = frames.key(target_frame)
@@ -270,83 +256,20 @@ function M.replace_frame_in_session(session, frame_idx, saved_sessions, config)
     }
   end
 
-  local raw_idx, current = frames.find(session.raw_frames, key)
-  if not raw_idx or state.current() ~= session then
+  if state.current() ~= session then
     return
   end
-  target_frame = current
 
   -- Resolve the method for display, while keeping the user's exact cursor location.
   frame_data.line, frame_data.col, frame_data.column = row, col, col
   frame_data.raw_line = string.format('%s:%d:%d', frame_data.file, row, col)
-  frame_data.note = target_frame.note
-  frame_data.original_location = target_frame.original_location
-    or {
-      path = target_frame.path or target_frame.file,
-      line = target_frame.line,
-      col = target_frame.col,
-      checkout = target_frame.checkout,
-    }
-
-  local ok, err = sessions.update_frame(session, raw_idx, frame_data, saved_sessions, {
-    config = config,
-    select_replacement = true,
-  })
-  if not ok then
-    vim.notify('Unwind: Failed to replace frame: ' .. tostring(err), vim.log.levels.ERROR)
-    return
+  if on_capture then
+    return on_capture(frame_data)
   end
-
-  if state.current() == session then
-    if session.frames[session.active_index] == target_frame then
-      get_sidebar().render(session)
-      navigation.jump_to_frame(session, session.active_index)
-    else
-      M.refresh_active_presentation(session)
-    end
+  local _, current = frames.find(session.raw_frames, key)
+  if current then
+    return require('unwind.buffer').stage_replacement(session, current, frame_data)
   end
-  return true
-end
-
---- Annotate the original occurrence after a picker or prompt completes.
-function M.annotate_frame_by_key(session, key, note_text, saved_sessions)
-  local raw_idx, target = frames.find(session.raw_frames, key)
-  if not raw_idx then
-    return false
-  end
-
-  local clean_note = nil
-  if note_text ~= nil then
-    local trimmed = vim.trim(tostring(note_text))
-    if trimmed ~= '' then
-      clean_note = trimmed
-    end
-  end
-
-  local ok, err = sessions.set_frame_note(session, raw_idx, clean_note, saved_sessions)
-  if not ok then
-    vim.notify('Unwind: Failed to persist annotation: ' .. tostring(err), vim.log.levels.ERROR)
-    return false
-  end
-
-  if state.current() ~= session then
-    return true
-  end
-  get_sidebar().render(session)
-
-  if frames.active(session) == target then
-    navigation.jump_to_frame(session, session.active_index)
-  end
-  return true
-end
-
---- Annotate a visible frame index or frame object.
-function M.annotate_frame_in_session(session, index_or_frame, note, saved_sessions)
-  if not session then
-    return false
-  end
-  local frame = type(index_or_frame) == 'table' and index_or_frame or (session.frames or {})[index_or_frame]
-  return M.annotate_frame_by_key(session, frames.key(frame), note, saved_sessions)
 end
 
 --- Recheck persisted provenance after resolving the session's sources.
@@ -358,30 +281,13 @@ function M.refresh_revisions(session, saved_sessions, ctx)
   revisions.refresh(session, ctx)
 end
 
---- Remove a frame from a session
----@param session table
----@param frame_idx number
----@param saved_sessions table[]
----@param config table
-function M.delete_frame_from_session(session, frame_idx, saved_sessions, config)
-  if not session or not session.frames or not session.frames[frame_idx] then
-    return
+--- Stage deletion of a committed visible occurrence.
+function M.delete_frame_from_session(session, frame_idx)
+  local frame = (session.frames or {})[frame_idx]
+  if frame then
+    return require('unwind.buffer').stage_deletion(session, frame)
   end
-
-  local index = frames.raw_index(session, session.frames[frame_idx])
-  local ok, err = sessions.remove_frame(session, index, saved_sessions, config)
-  if not ok then
-    vim.notify('Unwind: Failed to delete frame: ' .. tostring(err), vim.log.levels.ERROR)
-    return
-  end
-  if state.current() == session then
-    if session.active_index > 0 then
-      get_sidebar().render(session)
-      navigation.jump_to_frame(session, session.active_index)
-    else
-      M.refresh_active_presentation(session)
-    end
-  end
+  return false
 end
 
 -- A refresh plan may be prepared across editor turns. Copy frame tables so
@@ -457,11 +363,11 @@ function M.refresh_availability(session, config, saved_sessions, ruby_prepared, 
   local message = 'Unwind: Refreshed file availability and checkout information.'
   if session.stale_locations > 0 then
     message = string.format(
-      'Unwind: Refreshed files. %d recorded locations need review. Use :UnwindLocation.',
+      'Unwind: Refreshed files. %d recorded locations need review. Press R in the trace to review them.',
       session.stale_locations
     )
   elseif session.checkout_changed then
-    message = 'Unwind: Refreshed files. Checkout changed. Use :UnwindLocation to review a frame.'
+    message = 'Unwind: Refreshed files. Checkout changed. Press R in the trace to review stale frames.'
   end
   vim.notify(message, vim.log.levels.INFO)
 end

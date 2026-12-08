@@ -224,7 +224,7 @@ end
 --- Validate a decoded frame. Older writers could persist zero coordinates.
 local function validate_frame(f)
   local path, line, col = frame_location(f, true)
-  if not path then
+  if not (path and line and col) then
     return
   end
   local file = (type(f.file) == 'string' and f.file ~= '') and f.file or path
@@ -286,7 +286,7 @@ local function read_snapshot(filepath)
     content, read_err = uv.fs_read(fd, math.max(1, opened.size), 0)
   end
   uv.fs_close(fd)
-  if not content then
+  if not content or not opened then
     return nil, read_err or stat_err or 'not a regular file'
   elseif #content ~= opened.size then
     return nil, 'session snapshot changed during read'
@@ -306,16 +306,17 @@ local function recover_lock(lock, owner, host)
   local previous = uv.fs_scandir_next(entries)
   local previous_host, pid
   if previous then
-    previous_host, pid = previous:match('^(%x+)%.(%d+)%.%d+$')
+    local host_id, pid_text = previous:match('^(%x+)%.(%d+)%.%d+$')
+    previous_host, pid = host_id, tonumber(pid_text)
   end
-  if not pid or uv.fs_scandir_next(entries) then
+  if not previous or not pid or uv.fs_scandir_next(entries) then
     return nil, 'Lock has no recognized owner. Close all editors using this store before removing ' .. lock
   end
   if previous_host ~= host then
     return nil, 'Another host owns the project lock.'
   end
 
-  local _, _, code = uv.kill(tonumber(pid), 0)
+  local _, _, code = uv.kill(pid, 0)
   if code ~= 'ESRCH' then
     return nil, 'Another process owns the project lock.'
   end
@@ -374,7 +375,7 @@ function M.load(root)
     remember_snapshot(empty, norm_root, false)
     M._corrupted_roots[norm_root] = nil
     return empty
-  elseif content == nil then
+  elseif type(content) ~= 'string' then
     M._corrupted_roots[norm_root] = true
     vim.notify('Unwind: Could not open existing session file for read: ' .. filepath, vim.log.levels.WARN)
     return {}
@@ -387,7 +388,7 @@ function M.load(root)
     return {}
   end
 
-  local is_list = vim.islist or vim.tbl_islist
+  local is_list = vim.islist
 
   local ok, data = pcall(vim.json.decode, content)
   if not ok or type(data) ~= 'table' or is_list(data) then
@@ -528,6 +529,7 @@ end
 ---@param root string
 ---@param sessions table[]
 ---@return boolean success
+---@return string? error_message
 function M.save(root, sessions)
   local norm_root = vim.fs.normalize(root)
   local filepath, state_dir = M.storage_path(norm_root)

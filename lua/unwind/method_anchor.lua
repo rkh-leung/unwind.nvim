@@ -146,14 +146,23 @@ end
 
 -- A plain trace has no source snapshot. A unique declaration elsewhere in the
 -- same file can still show that its recorded coordinate needs review.
-function M.trace_mismatch(file, frame, ctx, from_buffer)
+function M.suggest_location(file, frame, ctx, from_buffer)
   local name = M.trace_name(frame)
-  if not name or (frame.method_anchor and short_name(frame.method_anchor.name) == name) then
-    return false
+  if not name then
+    return
   end
   local index = source_index(file, ctx, from_buffer)
   local candidate = index and index.by_short_name[name]
-  return candidate and not contains(candidate, (frame.line or 1) - 1) or false
+  if candidate and not contains(candidate, (frame.line or 1) - 1) then
+    return { line = candidate.row + 1, col = candidate.col + 1, end_line = candidate.last + 1 }
+  end
+end
+
+function M.trace_mismatch(file, frame, ctx, from_buffer)
+  if frame.method_anchor and short_name(frame.method_anchor.name) == M.trace_name(frame) then
+    return false
+  end
+  return M.suggest_location(file, frame, ctx, from_buffer) ~= nil
 end
 
 local function fingerprint(index, method)

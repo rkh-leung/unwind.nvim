@@ -22,6 +22,7 @@ local function assert_true(val, msg)
 end
 
 local unwind = require('unwind')
+local trace_buffer = require('unwind.buffer')
 local sessions = require('unwind.sessions')
 local sidebar = require('unwind.sidebar')
 local events = require('unwind.events')
@@ -79,13 +80,15 @@ do
   assert_eq(session.active_index, 2, 'B is active at index 2')
   local frame_b = session.frames[2]
 
-  unwind.delete_frame_from_session(session, 1)
+  assert_true(unwind.delete_frame_from_session(session, 1))
+  assert_true(trace_buffer.synchronize(trace_buffer.get(), session, { skip_confirm = true }))
 
   assert_eq(#session.frames, 2, 'session has 2 frames left')
-  assert_eq(session.frames[1], frame_b, 'frame B shifted to index 1')
+  assert_eq(session.frames[1].uid, frame_b.uid, 'frame B shifted to index 1')
   assert_eq(session.active_index, 1, 'B remains active at index 1')
 
-  unwind.delete_frame_from_session(session, 1)
+  assert_true(unwind.delete_frame_from_session(session, 1))
+  assert_true(trace_buffer.synchronize(trace_buffer.get(), session, { skip_confirm = true }))
   assert_eq(#session.frames, 1, '1 frame left')
   assert_eq(session.frames[1].method, 'C', 'C is remaining frame')
   assert_eq(session.active_index, 1, 'C is now active')
@@ -103,9 +106,10 @@ do
   assert_eq(s_filter.active_index, 2, 'app2 active')
   local app2_frame = s_filter.frames[2]
 
-  unwind.delete_frame_from_session(s_filter, 1)
+  assert_true(unwind.delete_frame_from_session(s_filter, 1))
+  assert_true(trace_buffer.synchronize(trace_buffer.get(), s_filter, { skip_confirm = true }))
   assert_eq(#s_filter.frames, 1, '1 filtered frame left')
-  assert_eq(s_filter.frames[1], app2_frame, 'app2 survives')
+  assert_eq(s_filter.frames[1].uid, app2_frame.uid, 'app2 survives')
   assert_eq(s_filter.active_index, 1, 'app2 is active at index 1')
 
   sidebar.hide()

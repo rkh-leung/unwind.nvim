@@ -5,6 +5,7 @@ local unwind = require('unwind')
 local state = require('unwind.state')
 local sessions = require('unwind.sessions')
 local persistence = require('unwind.persistence')
+local annotation = require('tests.helpers.annotation')
 local original_dir = vim.fn.getcwd()
 
 local function current_text()
@@ -71,6 +72,8 @@ vim.cmd.Unwind(root .. '/trace.txt')
 local first = assert(state.current())
 assert(#first.raw_frames == 4 and #first.frames == 3, 'imported vendor frame is hidden in the sidebar')
 vim.cmd('UnwindAdd 3')
+local trace = require('unwind.buffer')
+assert(trace.synchronize(trace.get(), state.current(), { skip_confirm = true }))
 assert(first.raw_frames[3].origin == 'manual' and #first.frames == 4, 'manual frame is committed')
 
 print('--> A working note survives saving, reloading, and switching sessions through the menu')
@@ -156,7 +159,11 @@ assert(reopened.note == nil and reloaded[1].note == nil, 'saving blank text clea
 assert(reloaded[2].note == 'Second trace only.', 'the other saved note is unaffected')
 local cached = state.ensure_sessions_loaded(first.root)
 local frame_note = 'Note from an independently loaded session'
-assert(sessions.set_frame_note(reloaded[1], 1, frame_note, cached))
+unwind.activate_session(reloaded[1])
+unwind.annotate(1)
+annotation.submit(frame_note)
+assert(sessions.load(first.root)[1].raw_frames[1].note == nil)
+assert(trace.synchronize(trace.get(), reloaded[1], { skip_confirm = true }))
 assert(
   cached[1] == reloaded[1] and sessions.load(first.root)[1].raw_frames[1].note == frame_note,
   'mutating an independently loaded saved session updates disk and the project cache'

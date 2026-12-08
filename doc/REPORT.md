@@ -174,7 +174,7 @@ Key invariants & responsibilities:
 Processes text line-by-line across Raygun/.NET, Java, Rust, Node.js/V8, Python, Ruby, and generic formats. Python tracebacks invert frames per traceback block so innermost crash frames appear first. Container path prefixes (`/app/`, `/var/task/`, `C:\workspace\`) are normalized to local workspace paths.
 - **Deferred Path Resolution**: Syntactic parsing collects raw candidates first, bounded by `max_frames` and ring buffer pruning, before resolving paths against the filesystem only for the retained frames.
 - **Generic Matcher Space Handling**: Prioritizes delimiter-anchored candidates so log lines such as `[ERROR] /Users/Jane Doe/project/main.go:50:10` capture the complete path without premature whitespace truncation.
-- **Quickfix Targets**. Navigation builds entries from reviewed source targets. Missing and stale rows retain their display details without a jump target.
+- **Quickfix Targets**. Navigation builds entries from reviewed source targets. Stale rows can open their recorded coordinates when available.
 
 ### 2.6 Extmarks & Floating Menu (`lua/unwind/decorator.lua` & `lua/unwind/ui.lua`)
 - Injects non-invasive `virt_lines` telemetry above fault lines using `unwind_diagnostics` namespace.

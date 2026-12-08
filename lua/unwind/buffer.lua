@@ -130,7 +130,11 @@ function M.get_or_create()
     group = augroup,
     callback = function()
       local view = rendered_view
-      if not view or view.buf ~= buf or view.session ~= state.current() or vim.bo[buf].modified then
+      if not view or view.buf ~= buf or view.session ~= state.current() then
+        return
+      end
+      if vim.bo[buf].modified then
+        M.update_view_chrome(view.session, buf)
         return
       end
       local width = render_width(buf)
@@ -145,7 +149,7 @@ function M.get_or_create()
     buffer = buf,
     callback = function()
       local view = rendered_view
-      if view and view.refresh_pending and not vim.bo[buf].modified then
+      if view and (view.refresh_pending or next(view.edits)) and not vim.bo[buf].modified then
         vim.schedule(function()
           if
             rendered_view == view
@@ -154,6 +158,12 @@ function M.get_or_create()
             and state.current() == view.session
           then
             M.render(view.session, buf)
+            if rendered_view and rendered_view.buf == buf and rendered_view.session == view.session then
+              -- Undo can restore the clean rows while redo still refers to
+              -- draft UIDs. Keep their payloads across this repaint.
+              rendered_view.edits = view.edits
+              rendered_view.selected_draft = view.selected_draft
+            end
           end
         end)
       end
@@ -294,10 +304,11 @@ end
 
 --- Defer repainting until the user has finished editing the trace.
 function M.defer_refresh_if_editing(session)
-  if not M.has_staged_edits(session) then
+  local view = rendered_view
+  if not view or not M.has_staged_edits(session) then
     return false
   end
-  rendered_view.refresh_pending = true
+  view.refresh_pending = true
   return true
 end
 
@@ -355,6 +366,326 @@ function M.has_unsynced_changes(buf, session)
   return false
 end
 
+local function mark_frame_row(buf, buf_line, line_text, f, session)
+  local _, prefix_end = line_text:find('^%^%d+%s')
+  if prefix_end then
+    vim.api.nvim_buf_set_extmark(buf, ns_buffer, buf_line, 0, {
+      end_col = prefix_end,
+      conceal = '',
+    })
+  end
+
+  local file_entry = (f.file_index and session.files) and session.files[f.file_index] or nil
+  local is_avail = true
+  if file_entry and file_entry.available ~= nil then
+    is_avail = file_entry.available
+  elseif f.navigable ~= nil then
+    is_avail = f.navigable
+  end
+
+  if f.note ~= nil and f.note ~= '' then
+    vim.api.nvim_buf_set_extmark(buf, ns_buffer, buf_line, 0, {
+      end_row = buf_line + 1, hl_group = 'UnwindSidebarAnnotated',
+    })
+  end
+
+  vim.api.nvim_buf_set_extmark(buf, ns_buffer, buf_line, 0, {
+    end_row = buf_line + 1, hl_group = is_avail and 'UnwindSidebarMuted' or 'UnwindSidebarMissing',
+  })
+  if prefix_end and f.location_status and f.location_status.stale then
+    vim.api.nvim_buf_set_extmark(buf, ns_buffer, buf_line, prefix_end, {
+      end_col = math.min(prefix_end + #stale_label, #line_text),
+      hl_group = 'DiagnosticError',
+      priority = 200,
+    })
+  end
+end
+
+local function ensure_staging_view(session)
+  if state.current() ~= session then
+    return
+  end
+  local buf = M.get_or_create()
+  if vim.fn.bufwinid(buf) == -1 then
+    require('unwind.sidebar').open(session)
+  end
+  if state.current() ~= session or not vim.api.nvim_buf_is_valid(buf) then
+    return
+  end
+  if not rendered_view or rendered_view.buf ~= buf or rendered_view.session ~= session then
+    M.render(session, buf)
+  end
+  return buf, assert(rendered_view)
+end
+
+--- Stage a captured source location. The buffer row owns the edit, so normal
+--- undo, deletion, and copying work before the session changes.
+local function stage_frame(session, frame, raw_index, replaced, action, insert_row)
+  local buf, view = ensure_staging_view(session)
+  if not buf or not view then
+    return false
+  end
+  local uid = frame_model.alloc_uid()
+  local rows = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  local positions = frame_model.positions(session.raw_frames)
+  local hidden = replaced and not frame_model.positions(view.frames)[replaced]
+  local row = #rows
+  local found = false
+  if #rows == 1 and rows[1] == '' then
+    row = 0
+  end
+  for index, text in ipairs(rows) do
+    local key = tonumber(text:match('^%^(%d+)%s+'))
+    local edit = key and view.edits[key]
+    local original = positions[edit and edit.replaced or key]
+    if replaced and (key == replaced or (edit and edit.replaced == replaced)) then
+      if edit and action ~= 'Delete' then
+        if edit.action == 'Delete' then
+          return false
+        elseif action == 'Annotate' then
+          local note = frame.note
+          frame = vim.tbl_extend('force', edit.frame, {})
+          frame.note = note
+          action = edit.action
+        else
+          frame.note = edit.frame.note
+        end
+      end
+      row = index - 1
+      found = true
+      break
+    elseif not replaced and not insert_row and original and original >= raw_index then
+      row = index - 1
+      break
+    end
+  end
+  if replaced and not found and not hidden then
+    return false
+  end
+  if insert_row and not (#rows == 1 and rows[1] == '') then
+    row = insert_row
+  end
+  local anchor = not replaced and not insert_row and session.raw_frames[raw_index] or nil
+  if anchor and frame_model.positions(view.frames)[anchor.uid] then
+    anchor = nil
+  end
+  view.edits[uid] = {
+    frame = frame,
+    replaced = replaced,
+    before_hidden = anchor,
+    action = action,
+    hidden = hidden,
+  }
+  if action == 'Add' or action == 'Replace' then
+    view.selected_draft = uid
+  end
+  local last = (found or (#rows == 1 and rows[1] == '')) and row + 1 or row
+  local display = vim.tbl_extend('force', frame, { uid = uid })
+  local line = M.format_frame_line(display, row + 1, session, view.width)
+  if action == 'Delete' then
+    line = ('^%d Delete hidden frame: %s'):format(uid, frame.file or frame.path)
+  end
+  vim.api.nvim_buf_set_lines(buf, row, last, false, { line })
+  vim.api.nvim_buf_set_extmark(buf, ns_buffer, row, 0, { end_col = #tostring(uid) + 2, conceal = '' })
+  local win = vim.fn.bufwinid(buf)
+  if win ~= -1 then
+    pcall(vim.api.nvim_win_set_cursor, win, { row + 1, 0 })
+  end
+  vim.bo[buf].modified = true
+  return true
+end
+
+function M.stage_location(session, frame, index, row)
+  return stage_frame(session, frame, index, nil, 'Add', row)
+end
+
+local function preserve_original(current, replacement)
+  replacement.note = current.note
+  replacement.original_location = current.original_location
+    or { path = current.path or current.file, line = current.line, col = current.col, checkout = current.checkout }
+end
+
+function M.stage_replacement(session, original, replacement)
+  local index, current = frame_model.find(session.raw_frames, frame_model.key(original))
+  if not index or not current then
+    return false
+  end
+  preserve_original(current, replacement)
+  if stage_frame(session, replacement, index, current.uid, 'Replace') then
+    vim.notify('Unwind: Replacement staged. Press = in the trace to sync.', vim.log.levels.INFO)
+    return true
+  end
+  return false
+end
+
+--- Find the current draft rows for committed occurrences, including edits
+--- that have already replaced a row.
+local function trace_draft(buf, view)
+  local rows = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  if #rows == 1 and rows[1] == '' then
+    rows = {}
+  end
+  local visible = frame_model.positions(view.frames)
+  local locations, row_frames = {}, {}
+  for row, line in ipairs(rows) do
+    local uid = tonumber(line:match('^%^(%d+)%s+'))
+    if uid then
+      local edit = view.edits[uid]
+      local original = edit and edit.replaced or uid
+      if not locations[original] then
+        locations[original] = { row = row, uid = uid, edit = edit }
+      end
+      row_frames[row] = edit and vim.tbl_extend('force', edit.frame, { uid = uid }) or view.frames[visible[uid]]
+    end
+  end
+  return {
+    buf = buf,
+    tick = vim.api.nvim_buf_get_changedtick(buf),
+    session = view.session,
+    rows = rows,
+    row_frames = row_frames,
+    visible = visible,
+    locations = locations,
+  }
+end
+
+function M.trace_draft(session)
+  local buf, view = ensure_staging_view(session)
+  if buf and view then
+    return trace_draft(buf, view)
+  end
+end
+
+function M.annotation_note(session, frame)
+  local view = rendered_view
+  if view and M.has_staged_edits(session) then
+    local location = trace_draft(view.buf, view).locations[frame.uid]
+    if location and location.edit then
+      return location.edit.frame.note
+    end
+  end
+  return frame.note
+end
+
+function M.stage_move(session, from, to, after)
+  if from.uid == to.uid then
+    return false
+  end
+  local draft = M.trace_draft(session)
+  local first = draft and draft.locations[from.uid]
+  local last = draft and draft.locations[to.uid]
+  if not draft or not first or not last then
+    return false
+  end
+  local destination = after and last.row or last.row - 1
+  if destination == first.row or destination == first.row - 1 then
+    return false
+  end
+  vim.api.nvim_buf_call(draft.buf, function()
+    vim.cmd.move({ range = { first.row }, args = { tostring(destination) } })
+  end)
+  return true
+end
+
+--- Stage a reviewed set in a single buffer change and undo step.
+function M.stage_replacements(draft, replacements)
+  local buf, view = draft.buf, rendered_view
+  if not view or view.buf ~= buf or view.session ~= draft.session then
+    return false
+  end
+  local rows, row_frames = draft.rows, draft.row_frames
+  local selected = view.selected_draft
+  for _, item in ipairs(replacements) do
+    local original, frame = item.original, item.frame
+    local location = draft.locations[original.uid]
+    preserve_original(original, frame)
+    if location and location.edit then
+      frame.note = location.edit.frame.note
+    end
+    local uid = frame_model.alloc_uid()
+    local row = location and location.row or #rows + 1
+    local hidden = not draft.visible[original.uid]
+    local display = vim.tbl_extend('force', frame, { uid = uid })
+    row_frames[row] = display
+    rows[row] = M.format_frame_line(display, row, view.session, view.width)
+    view.edits[uid] = { frame = frame, replaced = original.uid, action = 'Replace', hidden = hidden }
+    if not hidden and (not selected or (location and selected == location.uid)) then
+      selected = uid
+    end
+  end
+  view.selected_draft = selected
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, rows)
+  -- Rebuild row marks after the single undoable buffer change.
+  vim.api.nvim_buf_clear_namespace(buf, ns_buffer, 0, -1)
+  vim.api.nvim_buf_clear_namespace(buf, ns_active, 0, -1)
+  for row, line in ipairs(rows) do
+    if row_frames[row] then
+      mark_frame_row(buf, row - 1, line, row_frames[row], view.session)
+    end
+  end
+  vim.bo[buf].modified = true
+  return true
+end
+
+function M.stage_annotation(session, frame, note)
+  local index = frame_model.raw_index(session, frame)
+  if index then
+    local staged = vim.tbl_extend('force', {}, frame)
+    local clean = vim.trim(note or '')
+    staged.note = clean ~= '' and clean or nil
+    return stage_frame(session, staged, index, frame.uid, 'Annotate')
+  end
+  return false
+end
+
+function M.stage_deletion(session, frame)
+  local buf, view = ensure_staging_view(session)
+  if not buf or not view then
+    return false
+  end
+  if not frame_model.positions(view.frames)[frame.uid] then
+    local index = frame_model.raw_index(session, frame)
+    return index and stage_frame(session, frame, index, frame.uid, 'Delete')
+  end
+  for index, line in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
+    local uid = tonumber(line:match('^%^(%d+)%s+'))
+    local edit = uid and view.edits[uid]
+    if uid == frame.uid or (edit and edit.replaced == frame.uid) then
+      vim.api.nvim_buf_set_lines(buf, index - 1, index, false, {})
+      return true
+    end
+  end
+  return false
+end
+
+local function update_added_frame(session, uid, frame, note_only)
+  if state.current() ~= session then
+    return
+  end
+  local view = rendered_view
+  local edit = view and view.session == session and view.edits[uid]
+  if not view or not edit or edit.action ~= 'Add' then
+    return
+  end
+  for row, text in ipairs(vim.api.nvim_buf_get_lines(view.buf, 0, -1, false)) do
+    if tonumber(text:match('^%^(%d+)%s+')) == uid then
+      local new_uid = frame_model.alloc_uid()
+      view.edits[new_uid] = vim.tbl_extend('force', edit, { frame = frame })
+      if view.selected_draft == uid then
+        view.selected_draft = new_uid
+      end
+      local display = vim.tbl_extend('force', frame, { uid = new_uid })
+      local line = M.format_frame_line(display, row, session, view.width)
+      vim.api.nvim_buf_set_lines(view.buf, row - 1, row, false, { line })
+      mark_frame_row(view.buf, row - 1, line, display, session)
+      if not note_only then
+        vim.notify('Unwind: Replacement staged. Press = in the trace to sync.', vim.log.levels.INFO)
+      end
+      return
+    end
+  end
+end
+
 --- Render active session frames into the buffer
 --- Every line corresponds 1:1 to a frame row (line 1 == frame 1, line N == frame N).
 --- Chrome (session title + filter/modified status) rendered in winbar,
@@ -410,7 +741,7 @@ function M.render(session, target_buf, target_win)
   end
   vim.bo[buf].modified = false
   if buf == canonical_buf then
-    rendered_view = { buf = buf, session = session, frames = frames, width = win_width, shifts = shifts }
+    rendered_view = { buf = buf, session = session, frames = frames, width = win_width, shifts = shifts, edits = {} }
   end
 
   if #frames == 0 then
@@ -422,42 +753,8 @@ function M.render(session, target_buf, target_win)
     })
   end
 
-  -- Apply syntax highlights and conceal ^<uid> prefix via extmarks
-  for idx, f in ipairs(frames) do
-    local buf_line = idx - 1 -- 0-indexed line in buffer
-    local line_text = lines[idx] or ''
-    local _, prefix_end = line_text:find('^%^%d+%s')
-    if prefix_end then
-      vim.api.nvim_buf_set_extmark(buf, ns_buffer, buf_line, 0, {
-        end_col = prefix_end,
-        conceal = '',
-      })
-    end
-
-    local file_entry = (f.file_index and session.files) and session.files[f.file_index] or nil
-    local is_avail = true
-    if file_entry and file_entry.available ~= nil then
-      is_avail = file_entry.available
-    elseif f.navigable ~= nil then
-      is_avail = f.navigable
-    end
-
-    if f.note ~= nil and f.note ~= '' then
-      vim.api.nvim_buf_add_highlight(buf, ns_buffer, 'UnwindSidebarAnnotated', buf_line, 0, -1)
-    end
-
-    if not is_avail then
-      vim.api.nvim_buf_add_highlight(buf, ns_buffer, 'UnwindSidebarMissing', buf_line, 0, -1)
-    else
-      vim.api.nvim_buf_add_highlight(buf, ns_buffer, 'UnwindSidebarMuted', buf_line, 0, -1)
-    end
-    if prefix_end and f.location_status and f.location_status.stale then
-      vim.api.nvim_buf_set_extmark(buf, ns_buffer, buf_line, prefix_end, {
-        end_col = math.min(prefix_end + #stale_label, #line_text),
-        hl_group = 'DiagnosticError',
-        priority = 200,
-      })
-    end
+  for idx, frame in ipairs(frames) do
+    mark_frame_row(buf, idx - 1, lines[idx], frame, session)
   end
 
   -- Update chrome (winbar and statusline)
@@ -490,17 +787,23 @@ function M.update_chrome(session, win)
     return
   end
 
-  local title = (session.name or 'Untitled'):gsub('%%', '%%%%')
+  local title = vim.fn.strtrans(session.name or 'Untitled')
   local origins = { imported = 'Imported stack trace', walkthrough = 'Generated code walkthrough' }
   local label = origins[session.origin] or 'Unwind'
-  local filter_str = session.filter_enabled and ' [filtered]' or ''
-  local checkout_str = session.checkout_changed and ' [checkout changed]' or ''
-  local winbar_text = string.format(
-    " %s: %%<%s%s%s%%=%%{&modified ? '[+] ' : ''}",
-    label,
-    title,
-    filter_str,
-    checkout_str
+  local width = vim.api.nvim_win_get_width(win) - 1
+  local function title_at(budget)
+    local heading = label .. ': ' .. title
+    if vim.api.nvim_strwidth(heading) > budget then
+      heading = title
+    end
+    if vim.api.nvim_strwidth(heading) > budget and budget > 0 then
+      heading = text_util.truncate_display(heading, budget - 1) .. '…'
+    end
+    -- The statusline parser treats a literal closing brace as the end of %{...}.
+    return (vim.json.encode(text_util.truncate_display(heading, budget)):gsub('}', '\\x7d'))
+  end
+  local winbar_text = (" %%{&modified ? %s : %s}%%=%%{&modified ? '[+] ' : ''}"):format(
+    title_at(width - 4), title_at(width)
   )
   pcall(function()
     vim.wo[win].winbar = winbar_text
@@ -516,8 +819,14 @@ function M.update_chrome(session, win)
     count = string.format('%d frames', #frames)
     clean_hint = 'Enter open  = sync'
   end
-  local status_text =
-    string.format(" %s%%=%%< %%{&modified ? '= sync  BS discard' : '%s'}  %%#UnwindSidebarMuted#? ", count, clean_hint)
+  if (session.stale_locations or 0) > 0 then
+    clean_hint = #frames > 0 and 'Enter open  R repair' or 'R repair  = sync'
+  end
+  local flags = (session.checkout_changed and ' [Git]' or '') .. (session.filter_enabled and ' [filter]' or '')
+  local status_text = string.format(
+    " %s%%<%s%%= %%{&modified ? '= sync  BS discard' : '%s'}  %%#UnwindSidebarMuted#? ",
+    count, flags, clean_hint
+  )
   pcall(function()
     vim.wo[win].statusline = status_text
   end)
@@ -567,9 +876,13 @@ function M.set_active(session, index, target_buf, target_win)
     is_avail = frames[index].navigable
   end
 
-  vim.api.nvim_buf_add_highlight(buf, ns_active, 'UnwindSidebarActive', target_buf_line, 0, -1)
+  vim.api.nvim_buf_set_extmark(buf, ns_active, target_buf_line, 0, {
+    end_row = target_buf_line + 1, hl_group = 'UnwindSidebarActive',
+  })
   if not is_avail then
-    vim.api.nvim_buf_add_highlight(buf, ns_active, 'UnwindSidebarMissing', target_buf_line, 0, -1)
+    vim.api.nvim_buf_set_extmark(buf, ns_active, target_buf_line, 0, {
+      end_row = target_buf_line + 1, hl_group = 'UnwindSidebarMissing',
+    })
   end
 end
 
@@ -655,19 +968,58 @@ function M.synchronize(buf, session, opts)
   local actions_summary = {}
   local skipped_lines = {}
   local shifts = rendered_view and rendered_view.buf == buf and rendered_view.shifts or {}
+  local edits = rendered_view and rendered_view.buf == buf and rendered_view.edits or {}
+  local selected_draft = rendered_view and rendered_view.buf == buf and rendered_view.selected_draft
   local shifts_to_sync = {}
+  local pinned = {}
+  local hidden_edits = {}
+  local staged_uids = {}
+  local staged_candidates = {}
+  local selected_uid
 
   local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
 
   for _, line in ipairs(lines) do
     local trimmed = vim.trim(line)
     if trimmed ~= '' then
-      local uid_str = line:match('^%^(%d+)%s+')
-      if uid_str then
-        local uid = tonumber(uid_str)
+      local uid = tonumber(line:match('^%^(%d+)%s+'))
+      if uid then
         local raw_frame = raw_frames[positions[uid]]
         -- Undo can restore a hidden row. That occurrence is already preserved by merge_visible.
-        if raw_frame and original_positions[uid] then
+        local edit = edits[uid]
+        if edit then
+          local staged = vim.tbl_extend('force', {}, edit.frame)
+          if staged.expected_source_anchor then
+            staged_candidates[#staged_candidates + 1] = staged
+          end
+          if edit.action == 'Add' or edit.action == 'Replace' then
+            staged.uid = staged_uids[uid] and frame_model.alloc_uid() or uid
+            staged.capture_source = true
+            if selected_draft == uid and not staged_uids[uid] then
+              selected_uid = uid
+            end
+          elseif staged_uids[uid] and not edit.hidden then
+            staged = assert(sessions.clone_frame(staged))
+          end
+          if edit.action == 'Annotate' and shifts[edit.replaced] then
+            shifts_to_sync[staged] = shifts[edit.replaced]
+          end
+          staged_uids[uid] = true
+          if edit.replaced then
+            seen_uids[edit.replaced] = true
+          end
+          if edit.hidden then
+            hidden_edits[edit.replaced] = edit.action ~= 'Delete' and staged or false
+          elseif edit.before_hidden then
+            pinned[#pinned + 1] = { before = edit.before_hidden, frame = staged }
+          else
+            table.insert(reconciled_visible_frames, staged)
+          end
+          table.insert(
+            actions_summary,
+            ('%s: %s:%d'):format(edit.action, staged.file or staged.path, staged.line)
+          )
+        elseif raw_frame and original_positions[uid] then
           if not seen_uids[uid] then
             seen_uids[uid] = true
             table.insert(reconciled_visible_frames, raw_frame)
@@ -676,7 +1028,7 @@ function M.synchronize(buf, session, opts)
             end
           else
             -- Duplicate frame (yyp)
-            local cloned = sessions.clone_frame(raw_frame)
+            local cloned = assert(sessions.clone_frame(raw_frame))
             table.insert(reconciled_visible_frames, cloned)
             if shifts[uid] then
               shifts_to_sync[cloned] = shifts[uid]
@@ -788,6 +1140,18 @@ function M.synchronize(buf, session, opts)
     end
   end
 
+  if #staged_candidates > 0 then
+    local ctx = git.context()
+    for _, frame in ipairs(staged_candidates) do
+      local path = frame.resolved_path
+      local anchor = git.anchor(path, frame.line, ctx, ctx.modified[path])
+      if anchor ~= frame.expected_source_anchor then
+        vim.notify('Unwind: Suggested source changed. Discard the edit and review again.', vim.log.levels.WARN)
+        return false
+      end
+    end
+  end
+
   if next(shifts_to_sync) then
     local ctx = git.context()
     ctx.disk_only = true
@@ -810,12 +1174,26 @@ function M.synchronize(buf, session, opts)
   local reconciled_raw_frames = session.filter_enabled
       and frame_model.merge_visible(session.raw_frames, original_frames, reconciled_visible_frames)
     or reconciled_visible_frames
+  for _, entry in ipairs(pinned) do
+    local index = frame_model.raw_index({ raw_frames = reconciled_raw_frames }, entry.before)
+    table.insert(reconciled_raw_frames, index or #reconciled_raw_frames + 1, entry.frame)
+  end
+  for index = #reconciled_raw_frames, 1, -1 do
+    local frame = reconciled_raw_frames[index]
+    local updated = hidden_edits[frame.uid]
+    if updated == false then
+      table.remove(reconciled_raw_frames, index)
+    elseif updated then
+      reconciled_raw_frames[index] = updated
+    end
+  end
 
   -- The persisted rows are committed by the time a listener sees the projection.
   local saved_sessions = state.ensure_sessions_loaded(session.root)
   local ok, err = sessions.replace_frames(session, reconciled_raw_frames, saved_sessions, config, function()
+    revisions.count_stale(session)
     vim.bo[buf].modified = false
-  end)
+  end, selected_uid)
   if not ok then
     vim.notify('Unwind: Sync failed: ' .. tostring(err), vim.log.levels.ERROR)
     return false
@@ -851,6 +1229,15 @@ function M.setup_keymaps(buf)
     return state.current()
   end
 
+  local function frame_under_cursor(session)
+    local row = vim.api.nvim_win_get_cursor(0)[1]
+    local line = vim.api.nvim_buf_get_lines(buf, row - 1, row, false)[1] or ''
+    local uid = tonumber(line:match('^%^(%d+)%s+'))
+    local edit = uid and rendered_view and rendered_view.buf == buf and rendered_view.edits[uid]
+    local index = frame_model.find(session.frames, edit and edit.replaced or uid)
+    return index, edit and edit.frame or nil, edit and edit.action == 'Add' and uid or nil
+  end
+
   bind('=', '= / :w', 'Sync trace edits and verified line updates', function()
     local s = get_active_session()
     if s then
@@ -870,50 +1257,71 @@ function M.setup_keymaps(buf)
     if not s then
       return
     end
-    local cursor = vim.api.nvim_win_get_cursor(0)
-    local line_idx = cursor[1] -- 1-indexed line in buffer == frame index
-    if s.frames and line_idx >= 1 and line_idx <= #s.frames then
-      navigation.jump_to_frame(s, line_idx)
+    local index, draft = frame_under_cursor(s)
+    if draft then
+      navigation.open_hidden_frame(s, draft)
+    elseif index then
+      navigation.jump_to_frame(s, index)
     end
-  end, true)
+  end)
+
+  local function insert_beside_row(after)
+    local session = get_active_session()
+    local row = vim.api.nvim_win_get_cursor(0)[1]
+    local index = session and frame_under_cursor(session)
+    local frame = index and session.frames[index]
+    if M.has_staged_edits(session) then
+      require('unwind').add_current_location({
+        draft_row = after and row or row - 1,
+        draft_tick = vim.api.nvim_buf_get_changedtick(buf),
+      })
+    else
+      local raw = frame_model.raw_index(session, frame) or (after and 0 or 1)
+      require('unwind').add_current_location({ index = after and raw + 1 or raw })
+    end
+  end
 
   bind('o', 'o', 'Add source location after frame', function()
-    local session = get_active_session()
-    local index = vim.api.nvim_win_get_cursor(0)[1]
-    local frame = session and session.frames and session.frames[index]
-    require('unwind').add_current_location({ index = (frame_model.raw_index(session, frame) or 0) + 1 })
-  end, true)
+    insert_beside_row(true)
+  end)
 
   bind('O', 'O', 'Add source location before frame', function()
-    local session = get_active_session()
-    local index = vim.api.nvim_win_get_cursor(0)[1]
-    local frame = session and session.frames and session.frames[index]
-    require('unwind').add_current_location({ index = frame_model.raw_index(session, frame) or 1 })
-  end, true)
+    insert_beside_row(false)
+  end)
 
   bind('a', 'a', 'Annotate selected frame', function()
     local s = get_active_session()
     if not s then
       return
     end
-    local cursor = vim.api.nvim_win_get_cursor(0)
-    local frame_idx = cursor[1]
-    if s.frames and frame_idx >= 1 and frame_idx <= #s.frames then
-      require('unwind').annotate(frame_idx, s)
+    local index, draft, uid = frame_under_cursor(s)
+    if index then
+      require('unwind').annotate(index, s)
+    elseif uid and draft then
+      require('unwind.ui').prompt_input('Annotate frame', draft.note or '', function(note)
+        local frame = vim.tbl_extend('force', draft, {})
+        local clean = vim.trim(note)
+        frame.note = clean ~= '' and clean or nil
+        update_added_frame(s, uid, frame, true)
+      end)
     end
-  end, true)
+  end)
 
   bind('e', 'e', 'Replace frame with source location', function()
     local s = get_active_session()
     if not s then
       return
     end
-    local cursor = vim.api.nvim_win_get_cursor(0)
-    local frame_idx = cursor[1]
-    if s.frames and frame_idx >= 1 and frame_idx <= #s.frames then
-      require('unwind').replace_frame_in_session(s, frame_idx)
+    local index, draft, uid = frame_under_cursor(s)
+    if index then
+      require('unwind').replace_frame_in_session(s, index)
+    elseif uid and draft then
+      require('unwind.session_actions').replace_frame_in_session(s, nil, function(frame)
+        frame.note = draft.note
+        update_added_frame(s, uid, frame, false)
+      end)
     end
-  end, true)
+  end)
 
   bind('s', 's', 'Save session', function()
     local s = get_active_session()
@@ -926,9 +1334,12 @@ function M.setup_keymaps(buf)
     require('unwind').refresh_availability(true)
   end)
 
-  bind('g?', 'g?', "Show selected frame's recorded location and checkout", function()
-    require('unwind').show_location(vim.api.nvim_win_get_cursor(0)[1])
-  end, true)
+  bind('R', 'R', 'Review and stage stale frame repairs in bulk', function()
+    local s = get_active_session()
+    if s then
+      require('unwind.repair').open(s)
+    end
+  end)
 
   bind('E', 'E', 'Export session to Markdown', function()
     local s = get_active_session()
@@ -937,7 +1348,7 @@ function M.setup_keymaps(buf)
 
   bind({ '/', '<leader>f' }, '/ or <leader>f', 'Search frames', function()
     require('unwind').search()
-  end, true)
+  end)
 
   table.insert(shortcuts, { 'dd', 'Stage frame removal' })
   table.insert(shortcuts, { 'yyp', 'Stage frame duplication' })

@@ -111,7 +111,7 @@ function M.open_sidebar_help(shortcuts)
 
   local ns = vim.api.nvim_create_namespace('unwind_sidebar_help')
   for idx, shortcut in ipairs(shortcuts) do
-    vim.api.nvim_buf_add_highlight(buf, ns, 'Special', idx - 1, 1, #shortcut[1] + 1)
+    vim.api.nvim_buf_set_extmark(buf, ns, idx - 1, 1, { end_col = #shortcut[1] + 1, hl_group = 'Special' })
   end
   for _, key in ipairs({ 'q', '<Esc>', '?' }) do
     vim.keymap.set('n', key, M.close_sidebar_help, { buffer = buf, silent = true, desc = 'Unwind: Close shortcuts' })
@@ -257,7 +257,7 @@ function M.prompt_input(title, default_val, on_submit)
       return
     end
     submitted = true
-    pcall(vim.cmd, 'stopinsert')
+    pcall(vim.cmd.stopinsert)
     M.close_prompt()
     if on_submit then
       on_submit(input_text)
@@ -492,28 +492,28 @@ function M.open_session_manager(items, callbacks)
       or it.type == 'reload_sessions'
       or it.type == 'compare'
     then
-      vim.api.nvim_buf_add_highlight(buf, ns_ui, 'Title', line_idx, 0, -1)
+      vim.api.nvim_buf_set_extmark(buf, ns_ui, line_idx, 0, { end_row = line_idx + 1, hl_group = 'Title' })
     elseif it.type == 'separator' then
-      vim.api.nvim_buf_add_highlight(buf, ns_ui, 'Comment', line_idx, 0, -1)
+      vim.api.nvim_buf_set_extmark(buf, ns_ui, line_idx, 0, { end_row = line_idx + 1, hl_group = 'Comment' })
     elseif it.type == 'current_status' then
-      vim.api.nvim_buf_add_highlight(buf, ns_ui, 'Special', line_idx, 0, -1)
+      vim.api.nvim_buf_set_extmark(buf, ns_ui, line_idx, 0, { end_row = line_idx + 1, hl_group = 'Special' })
       local line_content = lines[idx]
       local s = line_content:find('%d+%s+frame')
       if s then
-        vim.api.nvim_buf_add_highlight(buf, ns_ui, 'Comment', line_idx, s - 1, -1)
+        vim.api.nvim_buf_set_extmark(buf, ns_ui, line_idx, s - 1, { end_row = line_idx + 1, hl_group = 'Comment' })
       end
     elseif it.type == 'session' then
-      vim.api.nvim_buf_add_highlight(buf, ns_ui, 'Normal', line_idx, 0, -1)
+      vim.api.nvim_buf_set_extmark(buf, ns_ui, line_idx, 0, { end_row = line_idx + 1, hl_group = 'Normal' })
       local line_content = lines[idx]
       local s = line_content:find('%d+%s+frame')
       if s then
-        vim.api.nvim_buf_add_highlight(buf, ns_ui, 'Comment', line_idx, s - 1, -1)
+        vim.api.nvim_buf_set_extmark(buf, ns_ui, line_idx, s - 1, { end_row = line_idx + 1, hl_group = 'Comment' })
       end
     end
   end
 
   -- Help line highlight
-  vim.api.nvim_buf_add_highlight(buf, ns_ui, 'Comment', #lines - 1, 0, -1)
+  vim.api.nvim_buf_set_extmark(buf, ns_ui, #lines - 1, 0, { end_row = #lines, hl_group = 'Comment' })
 
   local win_opts = {
     relative = 'editor',
@@ -642,6 +642,7 @@ end
 --- Open a multiline scratch editor.
 ---@param on_submit fun(text: string): boolean? Return false to keep a retryable editor open
 ---@param opts? {name?: string, title?: string, text?: string, retry_on_failure?: boolean}
+---@return integer? buf The newly opened editor buffer
 function M.open_input(on_submit, opts)
   opts = opts or {}
   if input_win and vim.api.nvim_win_is_valid(input_win) then
@@ -734,7 +735,7 @@ function M.open_input(on_submit, opts)
       return
     end
     vim.bo[buf].modified = false
-    pcall(vim.cmd, 'stopinsert')
+    pcall(vim.cmd.stopinsert)
 
     vim.schedule(function()
       if input_session_id ~= current_session or not vim.api.nvim_buf_is_valid(buf) then
@@ -759,9 +760,6 @@ function M.open_input(on_submit, opts)
     M.close_input()
   end, keymap_opts)
 
-  vim.api.nvim_buf_create_user_command(buf, 'W', submit, { desc = 'Submit buffer contents' })
-  vim.api.nvim_buf_create_user_command(buf, 'Write', submit, { desc = 'Submit buffer contents' })
-
   vim.api.nvim_create_autocmd('BufWriteCmd', {
     buffer = buf,
     callback = function()
@@ -781,6 +779,7 @@ function M.open_input(on_submit, opts)
       end
     end,
   })
+  return buf
 end
 
 return M

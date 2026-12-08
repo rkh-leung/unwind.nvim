@@ -77,7 +77,7 @@ end
 ---@param abs_path string
 ---@param disk_only? boolean
 ---@param ctx? table Extraction context
----@return { lines: string[], source_type: string, is_modified: boolean }|nil
+---@return { lines: string[], source_type: string, is_modified: boolean, bufnr?: integer }?
 function M.read_source(abs_path, disk_only, ctx)
   if not abs_path or abs_path == '' then
     return nil
@@ -237,24 +237,25 @@ end
 ---@field signature_only? boolean
 ---@field disk_only? boolean
 
+---@class UnwindSourceExtract
+---@field kind "method"|"signature"|"excerpt"
+---@field name string
+---@field code string
+---@field lang string
+---@field start_line number
+---@field end_line number
+---@field trace_line number
+---@field source_type string
+---@field incomplete? boolean
+---@field warning? string
+---@field source_id? string
+
 --- Extract enclosing method, signature, or context excerpt for a frame
 ---@param abs_path string
 ---@param target_line number
 ---@param opts? UnwindSourceExtractOptions
 ---@param ctx? table Optional per-export extraction context for caching
----@return {
----   kind: "method"|"signature"|"excerpt",
----   name: string,
----   code: string,
----   lang: string,
----   start_line: number,
----   end_line: number,
----   trace_line: number,
----   source_type: string,
----   incomplete?: boolean,
----   warning?: string,
----   source_id?: string
---- }|nil
+---@return UnwindSourceExtract?
 ---@return {kind: string, message: string}? failure
 function M.extract(abs_path, target_line, opts, ctx)
   opts = opts or {}
@@ -360,6 +361,7 @@ function M.extract(abs_path, target_line, opts, ctx)
       if not ok_node or not n then
         return nil
       end
+      ---@type TSNode?
       local cur = n
       while cur do
         if location.is_function_node(lang_to_use, cur) then

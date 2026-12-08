@@ -187,18 +187,22 @@ do
     end
   end
 
+  local trace = require('unwind.buffer')
   unwind.add_current_location()
+  assert_eq(#s.raw_frames, 0, 'capture has not committed')
+  assert_true(not trace.synchronize(trace.get(), s, { skip_confirm = true }))
 
   vim.notify = orig_notify
   persistence.save = orig_save
 
-  assert_true(err_notified, 'error notification emitted on failed add')
-  assert_true(not info_notified, 'no success message emitted on failed add')
+  assert_true(err_notified, 'error notification emitted on failed sync')
+  assert_true(info_notified, 'adding reports that the location was staged')
+  assert_true(vim.bo[trace.get()].modified, 'failed sync retains the staged edit')
   assert_eq(#s.raw_frames, 0, 'raw frames rolled back to 0')
   assert_eq(s.active_index, 0, 'active_index not advanced')
 
   -- Restore persistence and retry
-  unwind.add_current_location()
+  assert_true(trace.synchronize(trace.get(), s, { skip_confirm = true }))
   assert_eq(#s.raw_frames, 1, 'successfully added frame after persistence restored')
   assert_eq(s.active_index, 1, 'active_index updated after successful add')
 

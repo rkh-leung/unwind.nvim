@@ -217,7 +217,15 @@ end
 --- Resolves source location from current cursor position
 --- Uses Tree-sitter when available to resolve enclosing function declaration line and name.
 --- Falls back gracefully to cursor position.
----@param opts? { bufnr?: integer, row?: integer, col?: integer, root?: string, resolve_function?: boolean }
+---@class UnwindCursorOptions
+---@field bufnr? integer
+---@field row? integer
+---@field col? integer
+---@field root? string
+---@field resolve_function? boolean
+---@field mode? string
+
+---@param opts? UnwindCursorOptions
 ---@return table frame_data
 function M.from_cursor(opts)
   opts = opts or {}
@@ -330,6 +338,7 @@ function M.from_cursor(opts)
   end
 
   -- Existing function resolution (fallback)
+  ---@type TSNode?
   local current = node
   while current do
     if M.is_function_node(lang, current) then

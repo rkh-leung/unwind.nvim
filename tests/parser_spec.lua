@@ -236,6 +236,7 @@ assert_eq(collected.files[1].primary_line, 104, 'primary fault line matches high
 
 print('--> Testing unwind.ingest_file...')
 local unwind = require('unwind')
+local trace_buffer = require('unwind.buffer')
 unwind.clear()
 unwind.ingest_file('tests/fixtures/node_trace.txt')
 assert_true(#unwind.state.frames >= 4, 'ingest_file loaded node frames')
@@ -1246,11 +1247,12 @@ do
   unwind.toggle_sidebar()
 
   -- Delete frame 2
-  unwind.delete_frame_from_session(s, 2)
+  assert_true(unwind.delete_frame_from_session(s, 2))
+  assert_true(trace_buffer.synchronize(trace_buffer.get(), s, { skip_confirm = true }))
   assert_eq(#s.raw_frames, 2, '2 raw frames after deletion')
   assert_eq(#s.frames, 2, '2 derived frames after deletion')
 
-  -- Verify persisted immediately
+  -- Verify persistence after explicit sync
   local reloaded = test_sessions.load(test_root)
   assert_eq(#reloaded[1].raw_frames, 2, 'persisted session has 2 frames after deletion')
 
@@ -1432,7 +1434,10 @@ do
   unwind.activate_session(s_work)
   assert_eq(#s_work.frames, 1, 'visible frame exists before attempting deletion')
   assert_eq(#s_work.raw_frames, 1, '1 raw frame before delete')
-  unwind.delete_frame_from_session(s_work, 1)
+  assert_true(unwind.delete_frame_from_session(s_work, 1))
+  assert_true(not trace_buffer.synchronize(trace_buffer.get(), s_work, { skip_confirm = true }))
+  assert_true(trace_buffer.has_staged_edits(s_work), 'failed sync keeps the staged deletion')
+  vim.bo[trace_buffer.get()].modified = false
   assert_eq(#s_work.raw_frames, 1, 'raw_frames must roll back after failed persistence')
 
   -- Clean up
@@ -1467,7 +1472,8 @@ do
   assert_eq(cur_pos1[1], 1, 'cursor is at line 1')
 
   -- Delete non-active frame 3: active frame 1 should be preserved
-  unwind.delete_frame_from_session(s, 3)
+  assert_true(unwind.delete_frame_from_session(s, 3))
+  assert_true(trace_buffer.synchronize(trace_buffer.get(), s, { skip_confirm = true }))
   assert_eq(#s.frames, 2, '2 frames remaining')
   assert_eq(s.active_index, 1, 'active_index preserved at frame 1')
   local cur_pos_preserved = vim.api.nvim_win_get_cursor(0)
@@ -1479,11 +1485,14 @@ do
   local cur_pos2 = vim.api.nvim_win_get_cursor(0)
   assert_eq(cur_pos2[1], 2, 'cursor is at line 2')
 
-  unwind.delete_frame_from_session(s, 2)
+  assert_true(unwind.delete_frame_from_session(s, 2))
+  assert_true(trace_buffer.synchronize(trace_buffer.get(), s, { skip_confirm = true }))
   assert_eq(#s.frames, 1, '1 frame remaining')
   assert_eq(s.active_index, 1, 'nearest surviving frame 1 becomes active')
   local cur_pos_after = vim.api.nvim_win_get_cursor(0)
-  assert_eq(cur_pos_after[1], 1, 'source window cursor synchronized to surviving frame line 1')
+  assert_eq(cur_pos_after[1], 2, 'sync preserves the source cursor')
+  local marks = vim.api.nvim_buf_get_extmarks(0, decorator.get_namespace(), 0, -1, {})
+  assert_eq(marks[1][2], 0, 'the active frame decoration moves to surviving frame line 1')
 
   test_sidebar.hide()
   unwind.clear()

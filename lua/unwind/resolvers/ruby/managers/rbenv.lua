@@ -21,7 +21,7 @@ function M.detect(_)
 end
 
 --- Find ruby executable for a requested version
----@param version string
+---@param version? string
 ---@return string? ruby_bin
 function M.find_ruby(version)
   if not version or version == '' then
