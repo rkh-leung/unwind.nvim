@@ -355,9 +355,9 @@ local function git_workloads()
     check_discrepancy(open_baseline())
   end
   local function sync_current_trace()
-    local trace = require('unwind.buffer')
+    local trace_buffer = require('unwind.buffer')
     local session = assert(state.current())
-    assert(trace.synchronize(trace.get(), session, { skip_confirm = true }))
+    assert(trace_buffer.synchronize(trace_buffer.get(), session, { skip_confirm = true }))
     return session
   end
   workload('Add and persist a manual frame from another checkout', function()

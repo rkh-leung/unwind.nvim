@@ -65,10 +65,11 @@ vim.api.nvim_create_user_command('UnwindRefresh', function()
 end, { desc = 'Refresh source availability and Git checkout information' })
 
 local function frame_index(args, action)
-  if args == '' then
+  local trimmed = vim.trim(args or '')
+  if trimmed == '' then
     action()
-  elseif args:match('^%d+$') then
-    action(tonumber(args))
+  elseif trimmed:match('^%d+$') then
+    action(tonumber(trimmed))
   else
     vim.notify('Unwind: Enter a frame number from the visible trace.', vim.log.levels.WARN)
   end

@@ -129,6 +129,32 @@ workflow('listeners see committed projections for filter, reorder, delete and ad
   check({ 'b.lua', 'b.lua' }, session.frames[2].uid, 3)
 end)
 
+workflow('sync preserves local filtered frames when the saved project root is a symlink', function()
+  local parent = assert(vim.uv.fs_realpath(environment.create_temp_dir('session_root_alias_')))
+  local root, alias = parent .. '/project', parent .. '/alias'
+  vim.fn.mkdir(root .. '/node_modules', 'p')
+  local linked, err = vim.uv.fs_symlink(root, alias, { dir = true })
+  if not linked and vim.fn.has('win32') == 1 then
+    print('Skipping project root symlink test: ' .. tostring(err))
+    return
+  end
+  assert(linked, err)
+  assert(vim.fn.writefile({ 'return 1' }, root .. '/a.lua') == 0)
+  assert(vim.fn.writefile({ 'return 2' }, root .. '/node_modules/vendor.lua') == 0)
+  assert(vim.fn.writefile({ 'return 3' }, parent .. '/outside.lua') == 0)
+  vim.cmd.cd(vim.fn.fnameescape(root))
+  local session = assert(unwind.ingest('a.lua:1\nnode_modules/vendor.lua:1\n' .. parent .. '/outside.lua:1'))
+  vim.cmd.UnwindToggleFilter()
+  assert(#session.frames == 1 and #session.raw_frames == 3)
+  assert(sessions.save_working(session, 'Aliased trace', state.ensure_sessions_loaded(alias), alias))
+  vim.cmd.UnwindBuffer()
+  vim.cmd.normal({ args = { 'yyp' }, bang = true })
+  vim.cmd.write()
+  assert(vim.deep_equal(projection(session), { 'a.lua', 'a.lua' }))
+  local saved = assert(sessions.load(alias)[1])
+  assert(saved.filter_enabled and #saved.raw_frames == 4, 'sync must preserve both hidden frames on disk')
+end)
+
 workflow('staged sync publishes once and a listener can switch traces', function()
   local root, session, buf = fixture()
   local other = sessions.create({ root = root })
@@ -229,6 +255,37 @@ workflow('a remotely deleted trace remains available as a working copy', functio
   assert(#session.raw_frames == 3 and #state.ensure_sessions_loaded(root) == 0)
   assert(sessions.save_working(session, 'Recovered trace', state.ensure_sessions_loaded(root), root))
   assert(#sessions.load(root) == 1)
+end)
+
+workflow('undo after discard restores the annotation and preserves the saved frame', function()
+  local root, session, buf = fixture()
+  local rows = api.nvim_buf_get_lines(buf, 0, -1, false)
+  local frame = session.raw_frames[2]
+  assert(frame.path == 'node_modules/vendor.lua' and frame.source_anchor)
+  local expected = persistence.serialize_session(session).frames
+
+  assert(trace.stage_annotation(session, frame, 'Investigate this dependency'))
+  local draft = api.nvim_buf_get_lines(buf, 0, -1, false)
+  vim.cmd('let &undolevels = &undolevels')
+  mapping(buf, '<BS>')()
+  assert(vim.deep_equal(api.nvim_buf_get_lines(buf, 0, -1, false), rows))
+  assert(not trace.has_staged_edits(session))
+  assert(vim.deep_equal(persistence.serialize_session(sessions.load(root)[1]).frames, expected))
+
+  vim.cmd.undo()
+  assert(vim.deep_equal(api.nvim_buf_get_lines(buf, 0, -1, false), draft))
+  vim.cmd.write()
+  expected[2].note = 'Investigate this dependency'
+  local saved = assert(sessions.load(root)[1])
+  assert(vim.deep_equal(persistence.serialize_session(saved).frames, expected), 'sync must preserve the frame evidence')
+  assert(session.raw_frames[2].uid == frame.uid)
+  assert(not trace.has_staged_edits(session))
+
+  assert(#vim.fn.undotree().entries == 0, 'sync must retire the undo history for the committed draft')
+  api.nvim_buf_set_lines(buf, 1, 2, false, { '^999999 vendor.lua:1' })
+  assert(not trace.synchronize(buf, session), 'an unknown internal row must not be parsed or deleted')
+  assert(trace.has_staged_edits(session))
+  assert(vim.deep_equal(persistence.serialize_session(sessions.load(root)[1]).frames, expected))
 end)
 
 workflow('a failed reload keeps the active trace and cached list', function()

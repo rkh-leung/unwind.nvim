@@ -351,7 +351,8 @@ cases.keymaps = function()
   vim.keymap.del('n', key)
 
   local previous = unwind.config
-  local notify, message = vim.notify
+  local notify = vim.notify
+  local message
   vim.notify = function(text)
     message = text
   end

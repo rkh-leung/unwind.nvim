@@ -628,15 +628,12 @@ function M.annotate(frame_idx, session)
   end
 
   local target_frame
-  if type(frame_idx) == 'table' then
+  if frame_idx == nil then
+    target_frame = frame_model.active(session)
+  elseif type(frame_idx) == 'table' then
     target_frame = frame_idx
-  else
-    local frames = session.frames or {}
-    local index = frame_idx or session.active_index
-    if not index or index < 1 or index > #frames then
-      index = (session.active_index and session.active_index > 0) and session.active_index or 1
-    end
-    target_frame = frames[index]
+  elseif type(frame_idx) == 'number' and frame_idx % 1 == 0 then
+    target_frame = (session.frames or {})[frame_idx]
   end
   local key = frame_model.key(target_frame)
   local _, committed = frame_model.find(session.raw_frames, key)
@@ -977,7 +974,8 @@ function M.menu()
           vim.notify('Unwind: The active session changed while editing the note.', vim.log.levels.WARN)
           return false
         end
-        local ok, err = sessions.set_note(session, text, saved_sessions)
+        local current_list = state.ensure_sessions_loaded(root)
+        local ok, err = sessions.set_note(session, text, current_list)
         if not ok then
           vim.notify('Unwind: ' .. err, vim.log.levels.ERROR)
         end
@@ -1014,7 +1012,8 @@ function M.menu()
       if not trace.allow_session_update(target_session) then
         return
       end
-      local ok, err = sessions.delete(target_session, saved_sessions, root)
+      local current_list = state.ensure_sessions_loaded(root)
+      local ok, err = sessions.delete(target_session, current_list, root)
       if not ok then
         vim.notify('Unwind: ' .. (err or 'The saved session could not be deleted.'), vim.log.levels.ERROR)
       else

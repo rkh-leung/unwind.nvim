@@ -79,6 +79,7 @@ function M.context(checkouts, work)
     source_stats = {},
     track_buffer = work and work.track_buffer,
     track_path = work and work.track_path,
+    wait_for_process = work and work.wait_for_process,
     anchors = {},
     roots = checkouts and checkouts.roots or {},
     repos = checkouts and checkouts.repos or {},
@@ -261,13 +262,12 @@ function M.repository(root, ctx)
   end
 end
 
-local function read_object(repo, args, limit, input)
+local function read_object(repo, args, limit, input, ctx)
   local command_args = { 'git', '-C', repo, '--no-replace-objects', 'cat-file' }
   vim.list_extend(command_args, args)
   local chunks, bytes, truncated = {}, 0, false
   local process
-  local ok
-  ok, process = pcall(vim.system, command_args, {
+  local opts = {
     timeout = 1000,
     stdin = input,
     env = { GIT_OPTIONAL_LOCKS = '0', GIT_NO_LAZY_FETCH = '1', GIT_ALLOW_PROTOCOL = '' },
@@ -289,8 +289,19 @@ local function read_object(repo, args, limit, input)
       end
     end,
     stderr = function() end,
-  })
-  if ok and process:wait().code == 0 and not truncated then
+  }
+  local function start(callback)
+    local ok, started = pcall(vim.system, command_args, opts, callback)
+    process = ok and started or nil
+    return process
+  end
+  local result
+  if ctx.wait_for_process then
+    result = ctx.wait_for_process(start)
+  elseif start() then
+    result = process:wait()
+  end
+  if result and result.code == 0 and not truncated then
     return table.concat(chunks)
   end
 end
@@ -333,7 +344,7 @@ function M.prefetch_runtime(repo, sha, paths, ctx)
     return
   end
   local input = table.concat(requests, '\n') .. '\n'
-  local info = read_object(repo, { '--batch-check' }, #input + 100 * #requests, input)
+  local info = read_object(repo, { '--batch-check' }, #input + 100 * #requests, input, ctx)
   if not info then
     return
   end
@@ -361,7 +372,7 @@ function M.prefetch_runtime(repo, sha, paths, ctx)
   if #ids == 0 then
     return
   end
-  local contents = read_object(repo, { '--batch' }, output_limit, table.concat(ids, '\n') .. '\n')
+  local contents = read_object(repo, { '--batch' }, output_limit, table.concat(ids, '\n') .. '\n', ctx)
   if not contents then
     return
   end
@@ -395,12 +406,12 @@ function M.runtime_line(repo, sha, path, line, ctx)
       ctx.runtime_commits = ctx.runtime_commits or {}
       local commit_key = repo .. '\0' .. sha
       if ctx.runtime_commits[commit_key] == nil then
-        ctx.runtime_commits[commit_key] = vim.trim(read_object(repo, { '-t', sha }, 32) or '') == 'commit'
+        ctx.runtime_commits[commit_key] = vim.trim(read_object(repo, { '-t', sha }, 32, nil, ctx) or '') == 'commit'
       end
       local bytes = ctx.runtime_bytes or 0
       if ctx.runtime_commits[commit_key] and bytes < runtime_review_limit then
         local limit = math.min(runtime_blob_limit, runtime_review_limit - bytes)
-        local content = read_object(repo, { 'blob', sha .. ':' .. path }, limit)
+        local content = read_object(repo, { 'blob', sha .. ':' .. path }, limit, nil, ctx)
         cache_runtime(ctx, key, content)
         lines = ctx.runtime_files[key]
       end

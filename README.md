@@ -4,7 +4,7 @@ Build and revisit debugging sessions in Neovim. A session is an ordered list of 
 
 ## Install
 
-Unwind requires Neovim 0.10 or later. Linux and macOS are the primary support platforms. The test suite targets stable Neovim 0.12.6, with Linux in GitHub Actions and macOS tested locally only. The core workflow uses Neovim and Lua. Clipboard import uses Neovim's `+` register, and Tree-sitter location lookup and fuzzy picker integrations use the parsers and plugins you have installed.
+Unwind requires Neovim 0.12.7 or later. Linux and macOS are the primary support platforms. GitHub Actions runs the test suite on Linux with the latest stable Neovim release. macOS testing is local. The core workflow uses Neovim and Lua. Clipboard import uses Neovim's `+` register, and Tree-sitter location lookup and fuzzy picker integrations use the parsers and plugins you have installed.
 
 The optional walkthrough chat uses a signed-in Codex CLI on `PATH`. Attachments and external MCP hosting also require `python3` (3.8 or later). See the [MCP reference](doc/mcp.md) for host setup and the tested CLI version.
 
@@ -82,6 +82,8 @@ From a source window, `:UnwindAddBefore` and `:UnwindAddAfter` stage a frame bes
 3. To continue in another tab, toggle the sidebar there with `:UnwindSidebar`. The staged rows are shared. You can hide a sidebar with the same command and reopen it later.
 4. Press `=` or run `:w` in any trace view to commit the edits and write a saved session to disk. The confirmation lists additions, deletions, duplicates, reordering, and verified line updates. Choose **Sync**, **Discard**, or **Cancel**. Set `confirm_sync = false` to skip the confirmation at sync time.
 
+Undo can restore a discarded draft. A successful sync that commits changes starts a fresh undo history for the trace buffer.
+
 When the vendor filter is enabled, synchronization preserves hidden frames. Refresh updates file availability while preserving staged text. Resolve staged edits before switching sessions, clearing the active session, changing the filter, or running an action that changes the committed rows.
 
 ## Save and manage sessions
@@ -126,7 +128,7 @@ Use `:UnwindToggleFilter` to hide or show vendor and out-of-workspace frames. If
 ## Search and export
 
 - **Search.** Run `:UnwindSearch` for visible frames or `:UnwindSearch!` to include hidden frames. Selecting a hidden frame opens its source while preserving the sidebar filter and selection. In `auto` mode, Unwind tries fzf-lua, Telescope, Snacks, and mini.pick in that order, with `vim.ui.select` as the fallback. Select `picker = "select"` to use the built-in fallback directly. With fzf-lua, `Ctrl-a` annotates a selection and `Ctrl-d` removes it from the session.
-- **Quickfix.** Run `:UnwindQuickfix` to populate and open the quickfix list for the current frame view. Use `:cnext` and `:cprev` to navigate it. Quickfix rechecks captured source fingerprints when it builds the list. It honors `autoread` for unmodified buffers that changed on disk and preserves unsaved edits. If a buffer stays outdated, its entry is marked `[STALE]` and has no jump target. Reload the source and run `:UnwindQuickfix` again to rebuild the entry.
+- **Quickfix.** Run `:UnwindQuickfix` to populate and open the quickfix list for the current frame view. Use `:cnext` and `:cprev` to navigate it. Verified shifts use the updated line. Stale recorded locations still have jump targets when the recorded line is available. Quickfix rechecks captured fingerprints and honors `autoread` for unmodified buffers that changed on disk. It preserves unsaved edits. An outdated buffer that could not reload has no jump target. Reload the source and run `:UnwindQuickfix` again to rebuild the entry.
 - **Markdown.** Run `:UnwindExport`, `:UnwindExport full`, or press `E` in the sidebar to export all committed frames in order, including vendor frames hidden in the sidebar and manual steps. In rendered Markdown, frames and their source blocks link to each other. Missing source and recorded lines outside the current file get inline warnings. Exports prefer loaded buffers, including unsaved source changes. Large reports build in slices while you keep the originating window and buffer current. Sync staged trace edits first to include them, then write the export with a command such as `:write /tmp/investigation.md`.
 - **Compact signatures.** Run `:UnwindExport compact` for a deduplicated file index, one row per visible frame, inline failure reasons, and one copy of each declaration. It applies the sidebar filter and preserves annotations and manual frame markers. Signature extraction uses Tree-sitter. Use `:UnwindExport compact all` to include hidden frames, or `:UnwindExport visible` (equivalent to `:UnwindExport full visible`) to limit a full report to the sidebar view.
 
@@ -159,6 +161,8 @@ Unwind records the local Git commit and branch when a session or source location
 
 Unwind automatically compares an imported frame's recorded line with the runtime source when the revision and file are available in local Git. A line whose text differs is marked `Stale` for review. When the trace has no runtime revision or Git cannot supply the file, Unwind falls back to the other source checks. Runtime source reads are local and limited to text blobs up to 256 KiB, with up to 4 MiB of new blob data per review.
 
+After you change a path mapping, run `:UnwindRefresh`. A frame whose mapped file differs from its recorded source is marked `Stale`. Navigation opens the current mapping for review, and an explicit replacement records the new location.
+
 Use `:UnwindRefresh` to check the current checkout and compare recorded lines against local source. Unwind stores a fingerprint of the captured line, which can flag changes even within the same checkout. A branch switch at the same SHA is shown as checkout context. Sessions without fingerprints can still show checkout changes.
 
 Recorded-line checks work with imported stack traces such as Raygun's copied trace and plain `file:line` entries. They use the local file bounds and available fingerprints. With a supported Tree-sitter parser, Unwind can also flag an imported coordinate outside the unique declaration of its named function.
@@ -167,7 +171,7 @@ If lines are added or removed around an unchanged named method, the sidebar show
 
 Verification uses exact Tree-sitter method and line fingerprints in the same file, with a supported parser and a source file up to 256 KiB. It works outside Git and requires no Git plugin. When a runtime SHA is available, Unwind can also verify a nearby shift without a parser when the recorded line and both adjacent lines match at one location. Ambiguous or changed source stays stale. Capture or replace a frame to start tracking its method.
 
-A red `Stale` label marks a recorded location that needs review. Enter and quickfix can still open the recorded line when the file and line are available. Press `R` to review unresolved locations in bulk. Verified line shifts already use the updated coordinate. If a captured method changes and Unwind cannot verify the move, the row stays stale until you provide a destination.
+A `Stale` label in your colorscheme's diagnostic error color marks a recorded location that needs review. Enter and quickfix can still open the recorded line when the file and line are available. Press `R` to review unresolved locations in bulk. Verified line shifts already use the updated coordinate. If a captured method changes and Unwind cannot verify the move, the row stays stale until you provide a destination.
 
 To choose the replacement yourself, place the source cursor at the intended line and column, then run `:UnwindReplace [frame]` or press `e` on that sidebar row. Frame numbers refer to the visible trace and default to the active frame. Press `=` or run `:w` in the trace to save the edit, or press `Backspace` to discard it. A committed replacement preserves the original recorded location and annotation.
 
@@ -185,7 +189,7 @@ With a trace active, run `:checkhealth unwind` to see whether Neovim can load it
    ```
 
    This row proposes moving frame 2 from line 467 to line 480. Leave the row as is to accept it, edit the destination to choose another local `file:line:column`, or delete the row with `dd` to skip it. To repair a commented row, remove its leading `#` and replace the recorded coordinates with the intended destination.
-3. **Stage and revise.** Run `:w` in the repair buffer to stage the batch and return to the trace. Press `R` again before syncing to change a staged destination or repair more frames. Skipping a row leaves its current draft state as is. Press `q` to close the repair buffer and discard edits to that batch.
+3. **Stage and revise.** Run `:w` in the repair buffer to validate and stage the batch. Large reviews and writes validate in the background. Keep the originating trace view current while the review opens. During validation, edits to the repair buffer cancel that write so you can submit again. Press `R` again before syncing to change a staged destination or repair more frames. Skipping a row leaves its current draft state as is. Press `q` to close the repair buffer and discard edits to that batch.
 4. **Sync the trace.** Press `=` or run `:w` in the trace buffer to commit the staged repairs. Press `Backspace` there to discard them. Sync writes an already saved session to disk. For an untitled trace, press `s` afterward to name and save it.
 
 ## Command reference
@@ -206,7 +210,7 @@ See the [command audit](doc/command-audit.md) for each command's role, overlap, 
 | `:UnwindNext` / `:UnwindPrev` | `]u` / `[u` | Cycle through frames. |
 | `:UnwindNextFile` / `:UnwindPrevFile` | `]f` / `[f` | Cycle through distinct files. |
 | `:UnwindSearch[!]` | | Search visible frames, or include hidden frames with `!`. |
-| `:UnwindAnnotate` | | Add or edit a note for the active frame. |
+| `:UnwindAnnotate` | | Stage a note change for the active frame. |
 | `:UnwindRefresh` | | Recheck file availability and Git checkout information while preserving staged edits. |
 | `:UnwindToggleFilter` | | Toggle vendor and external frame filtering. |
 | `:UnwindQuickfix` | | Open the current trace in quickfix. |

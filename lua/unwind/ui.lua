@@ -640,7 +640,8 @@ function M.open_session_manager(items, callbacks)
 end
 
 --- Open a multiline scratch editor.
----@param on_submit fun(text: string): boolean? Return false to keep a retryable editor open
+---@param on_submit fun(text: string, complete?: fun(ok: boolean)): boolean|"pending"|nil
+--- Retryable editors can return "pending" and call complete when validation finishes.
 ---@param opts? {name?: string, title?: string, text?: string, retry_on_failure?: boolean}
 ---@return integer? buf The newly opened editor buffer
 function M.open_input(on_submit, opts)
@@ -719,6 +720,23 @@ function M.open_input(on_submit, opts)
   vim.wo[win].winhighlight = 'Normal:NormalFloat,FloatBorder:FloatBorder,CursorLine:PmenuSel'
 
   local submitted = false
+  local function complete(ok)
+    if input_session_id ~= current_session or not vim.api.nvim_buf_is_valid(buf) then
+      return
+    end
+    if ok == false then
+      submitted = false
+      return
+    end
+    vim.bo[buf].modified = false
+    pcall(vim.cmd.stopinsert)
+    vim.schedule(function()
+      if input_session_id == current_session and vim.api.nvim_buf_is_valid(buf) then
+        M.close_input()
+      end
+    end)
+  end
+
   local function submit()
     if submitted then
       return
@@ -730,8 +748,11 @@ function M.open_input(on_submit, opts)
     end
     local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
     local text = table.concat(lines, '\n')
-    if opts.retry_on_failure and on_submit(text) == false then
-      submitted = false
+    if opts.retry_on_failure then
+      local result = on_submit(text, complete)
+      if result ~= 'pending' then
+        complete(result)
+      end
       return
     end
     vim.bo[buf].modified = false
@@ -742,7 +763,7 @@ function M.open_input(on_submit, opts)
         return
       end
       M.close_input()
-      if on_submit and not opts.retry_on_failure then
+      if on_submit then
         on_submit(text)
       end
     end)
@@ -776,6 +797,8 @@ function M.open_input(on_submit, opts)
       end
       if input_buf == buf then
         input_buf = nil
+        input_kind = nil
+        input_source_win = nil
       end
     end,
   })

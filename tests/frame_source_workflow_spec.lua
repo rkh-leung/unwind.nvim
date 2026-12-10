@@ -114,6 +114,9 @@ workflow('the bundled call trace flags declarations that moved before import', f
 
   api.nvim_set_current_win(win)
   vim.cmd('normal R')
+  assert(vim.wait(3000, function()
+    return api.nvim_buf_get_name(0):find('unwind://repair/', 1, true) ~= nil
+  end))
   local repair = api.nvim_get_current_buf()
   local proposal
   for _, line in ipairs(api.nvim_buf_get_lines(repair, 0, -1, false)) do
@@ -141,6 +144,122 @@ workflow('the bundled call trace flags declarations that moved before import', f
   vim.cmd('edit!')
   unwind.refresh_availability()
   check_frame(3, 'prepare_import', false)
+end)
+
+workflow('bulk repair preserves a hash in a destination with and without a comment', function(root)
+  local sidebar = require('unwind.sidebar')
+  local path = root .. '/next # revision.lua'
+  assert(vim.fn.writefile({ 'return 3', 'return 4' }, path) == 0)
+  local session = assert(unwind.ingest('source.lua:99\nsource.lua:100\nsource.lua:101'))
+  sidebar.open(session)
+  api.nvim_set_current_win(assert(sidebar.get_sidebar_win()))
+  vim.cmd('normal R')
+  local repair = api.nvim_get_current_buf()
+  api.nvim_buf_set_lines(repair, 0, -1, false, {
+    '1 next # revision.lua:1:1 # source.lua:99:1 · manual destination',
+    '2 next # revision.lua:2:1',
+    '3 next # revision.lua:2:1\t# source.lua:101:1 · manual destination',
+  })
+  vim.cmd.write()
+  assert(vim.wait(1000, function()
+    return not api.nvim_buf_is_valid(repair)
+  end), 'repairs containing a hash should stage')
+  assert(trace.synchronize(trace.get(), session))
+  for index, frame in ipairs(session.raw_frames) do
+    assert(frame.path == path and frame.line == math.min(index, 2) and frame.original_location.line == 98 + index)
+  end
+end)
+
+workflow('large repair scans and validates across editor turns and rejects stale input', function()
+  local sidebar = require('unwind.sidebar')
+  local source = require('unwind.source')
+  local git = require('unwind.git')
+  local count = 40
+  local session = assert(unwind.ingest(table.concat(vim.fn['repeat']({ 'source.lua:99' }, count), '\n')))
+  sidebar.open(session)
+  local trace_win = assert(sidebar.get_sidebar_win())
+  local trace_buf = assert(trace.get())
+  api.nvim_set_current_win(trace_win)
+
+  local real_time, review, anchor = vim.uv.hrtime, source.review, git.anchor
+  local clock, reviewed, reviewed_at_tick = real_time(), 0, nil
+  local validated, validated_at_tick = 0, nil
+  local ok, err = xpcall(function()
+    vim.uv.hrtime = function()
+      clock = clock + 2 * 1000000
+      return clock
+    end
+    source.review = function(...)
+      reviewed = reviewed + 1
+      if reviewed == 1 then
+        vim.schedule(function()
+          reviewed_at_tick = reviewed
+        end)
+      end
+      return review(...)
+    end
+    vim.cmd('normal R')
+    assert(api.nvim_get_current_buf() == trace_buf and reviewed == 0, 'large review should return to the editor')
+    assert(vim.wait(3000, function()
+      return api.nvim_buf_get_name(0):find('unwind://repair/', 1, true) ~= nil
+    end))
+    assert(reviewed == count and reviewed_at_tick and reviewed_at_tick < count, 'scan did not yield mid-batch')
+    source.review = review
+
+    local repair = api.nvim_get_current_buf()
+    local rows = {}
+    for index = 1, count do
+      rows[index] = index .. ' source.lua:2:1'
+    end
+    api.nvim_buf_set_lines(repair, 0, -1, false, rows)
+    git.anchor = function(...)
+      validated = validated + 1
+      if validated == 1 then
+        vim.schedule(function()
+          validated_at_tick = validated
+          api.nvim_buf_set_lines(repair, 0, 1, false, { '1 source.lua:3:1' })
+        end)
+      end
+      return anchor(...)
+    end
+    local notify, stale = vim.notify, false
+    vim.notify = function(message, ...)
+      stale = stale or message:find('Repair validation skipped', 1, true) ~= nil
+      notify(message, ...)
+    end
+    local wrote, failure = pcall(function()
+      vim.cmd.write()
+      assert(validated == 0 and not vim.bo[trace_buf].modified, 'large validation must be deferred')
+      assert(vim.wait(3000, function()
+        return stale
+      end))
+    end)
+    vim.notify = notify
+    assert(wrote, failure)
+    assert(validated_at_tick and validated_at_tick < count and not vim.bo[trace_buf].modified)
+    assert(vim.bo[repair].modified and api.nvim_buf_get_lines(repair, 0, 1, false)[1] == '1 source.lua:3:1')
+
+    validated, validated_at_tick = 0, nil
+    git.anchor = function(...)
+      validated = validated + 1
+      if validated == 1 then
+        vim.schedule(function()
+          validated_at_tick = validated
+        end)
+      end
+      return anchor(...)
+    end
+    vim.cmd.write()
+    assert(vim.wait(3000, function()
+      return not api.nvim_buf_is_valid(repair)
+    end))
+    assert(validated == count and validated_at_tick and validated_at_tick < count, 'validation did not yield mid-batch')
+    assert(vim.bo[trace_buf].modified and session.raw_frames[1].line == 99)
+    assert(trace.synchronize(trace_buf, session))
+    assert(session.raw_frames[1].line == 3 and session.raw_frames[count].line == 2)
+  end, debug.traceback)
+  vim.uv.hrtime, source.review, git.anchor = real_time, review, anchor
+  assert(ok, err)
 end)
 
 workflow('bulk repair stages selected and manual destinations in one undoable change', function(root)
@@ -394,6 +513,27 @@ workflow('invalid Lua navigation indices preserve the selection', function()
   assert(not selected and not opened)
   assert(not unwind.jump_to_file('1'))
   assert(session.active_index == 1 and api.nvim_get_current_line() == 'return 1')
+end)
+
+workflow('explicit invalid annotation indices leave the active frame untouched', function()
+  local session = assert(unwind.ingest('source.lua:2\nsource.lua:3'))
+  local prompt, opened = ui.prompt_input, 0
+  ui.prompt_input = function()
+    opened = opened + 1
+  end
+  local ok, err = pcall(function()
+    for _, index in ipairs({ 0, -1, 3, 1.5, '1', false, math.huge, 0 / 0 }) do
+      unwind.annotate(index)
+    end
+  end)
+  ui.prompt_input = prompt
+  assert(ok, err)
+  assert(opened == 0 and not trace.has_staged_edits(session))
+  assert(not session.raw_frames[1].note and not session.raw_frames[2].note)
+
+  pending_annotation()('Annotate the active frame')
+  assert(trace.synchronize(trace.get(), session))
+  assert(session.raw_frames[1].note == 'Annotate the active frame' and not session.raw_frames[2].note)
 end)
 
 workflow('a redirected source jump preserves frame selection without moving the other buffer cursor', function(root)

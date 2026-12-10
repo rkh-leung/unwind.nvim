@@ -83,6 +83,7 @@ local function normalize_frame(frame)
     note = note,
     checkout = frame.checkout,
     checkout_pending = frame.checkout_pending,
+    runtime_source = frame.runtime_source,
     source_anchor = frame.source_anchor,
     method_anchor = frame.method_anchor,
     original_location = frame.original_location,

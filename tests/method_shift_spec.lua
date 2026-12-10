@@ -114,7 +114,7 @@ require('unwind.navigation').quickfix(session)
 local item = vim.fn.getqflist()[1]
 assert(item.valid == 1 and item.lnum == 4)
 vim.cmd.cclose()
--- Closing quickfix can return to the trace sidebar on Neovim 0.10.
+-- Closing quickfix can return to the trace sidebar.
 api.nvim_set_current_win(source_win)
 local report = export.build(session)
 has(table.concat(report.lines, '\n'), 'Current line: 4 (unchanged method)')

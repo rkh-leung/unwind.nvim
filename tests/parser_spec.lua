@@ -1511,11 +1511,11 @@ do
   assert_eq(s.files[1].available, false, 'file is missing')
   assert_eq(s.active_index, 1, 'frame 1 is active')
 
-  -- Inspect highlights on the active namespace in sidebar buffer
+  -- The missing foreground remains on the frame row while selection adds a line highlight.
   local side_buf = vim.fn.bufnr('unwind://sidebar')
   assert_true(side_buf ~= -1, 'sidebar buffer found')
-  local ns_active = vim.api.nvim_create_namespace('unwind_sidebar_active')
-  local marks = vim.api.nvim_buf_get_extmarks(side_buf, ns_active, 0, -1, { details = true })
+  local ns_rows = vim.api.nvim_create_namespace('unwind_sidebar')
+  local marks = vim.api.nvim_buf_get_extmarks(side_buf, ns_rows, 0, -1, { details = true })
   local has_missing_hl = false
   for _, m in ipairs(marks) do
     if m[4] and m[4].hl_group == 'UnwindSidebarMissing' then
@@ -1524,6 +1524,9 @@ do
     end
   end
   assert_true(has_missing_hl, 'active missing row must receive UnwindSidebarMissing highlight')
+  local ns_active = vim.api.nvim_create_namespace('unwind_sidebar_active')
+  local active = vim.api.nvim_buf_get_extmarks(side_buf, ns_active, 0, -1, { details = true })
+  assert_eq(active[1][4].line_hl_group, 'UnwindSidebarActive', 'selection still highlights the line')
 
   test_sidebar.hide()
   unwind.clear()

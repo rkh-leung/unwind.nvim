@@ -27,7 +27,7 @@ function M.check()
   table.sort(sorted_languages)
   for _, lang in ipairs(sorted_languages) do
     local called, loaded, err = pcall(vim.treesitter.language.add, lang)
-    -- Neovim 0.10 returns no value on success and raises on failure.
+    -- Handle both error returns and exceptions while loading a parser.
     if called and loaded ~= false and err == nil then
       vim.health.ok('Tree-sitter parser available: ' .. lang)
     else

@@ -60,13 +60,23 @@ local function path_classifier(root, ignore_patterns)
   local windows_root = path_util.is_windows_path(workspace_root)
   local patterns = ignore_patterns or M.default_ignore_patterns
   local cache = {}
+  local real_root
   return function(path)
     if not path then
       return false
     end
     if cache[path] == nil then
-      cache[path] = M.is_ignored_path(path, patterns)
-        or M.is_outside_workspace(path, workspace_root, windows_root or path_util.is_windows_path(path))
+      local windows = windows_root or path_util.is_windows_path(path)
+      local ignored = M.is_ignored_path(path, patterns)
+      local outside = not ignored and M.is_outside_workspace(path, workspace_root, windows)
+      if outside and path_util.is_absolute(path) then
+        -- Source resolution can return a real path even when the saved root is a symlink.
+        real_root = real_root or path_util.real_path(workspace_root)
+        if real_root ~= workspace_root then
+          outside = M.is_outside_workspace(path, real_root, windows)
+        end
+      end
+      cache[path] = ignored or outside
     end
     return cache[path]
   end

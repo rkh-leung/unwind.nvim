@@ -427,6 +427,65 @@ local ambiguous = assert(unwind.ingest('Runtime revision: ' .. runtime_commit ..
 assert(ambiguous.frames[1].location_status.stale and not ambiguous.frames[1].location_status.line)
 vim.treesitter.get_string_parser = old_parser
 
+print('--> Changing a mapping keeps recorded checkout evidence and opens the new source for review')
+write(deployed, 'mapping-old.lua', { 'return 1' })
+write(deployed, 'mapping-new.lua', { 'return 2' })
+local prefix = '/unwind-deployed/entry.lua'
+unwind.setup({ path_mappings = { [prefix] = 'mapping-old.lua' } })
+local mapped = assert(unwind.ingest(prefix .. ':1'))
+local recorded = vim.deepcopy(mapped.raw_frames[1].checkout)
+assert(recorded.path == 'mapping-old.lua' and not mapped.raw_frames[1].location_status.stale)
+assert(sessions.save_working(mapped, 'Mapped trace', state.ensure_sessions_loaded(deployed), deployed))
+unwind.setup({ path_mappings = { [prefix] = 'mapping-new.lua' } })
+unwind.refresh_availability()
+local remapped = mapped.raw_frames[1]
+assert(remapped.resolved_path == deployed .. '/mapping-new.lua')
+assert(remapped.location_status.stale and remapped.location_status.path_changed)
+assert(vim.deep_equal(remapped.checkout, recorded))
+assert(select(2, unwind.jump_to_frame(1)))
+assert(api.nvim_buf_get_name(0) == deployed .. '/mapping-new.lua')
+unwind.quickfix()
+local mapped_items = vim.fn.getqflist()
+assert(#mapped_items == 1 and api.nvim_buf_get_name(mapped_items[1].bufnr) == deployed .. '/mapping-new.lua')
+has(mapped_items[1].text, '[STALE]')
+vim.cmd.cclose()
+local saved_mapped = vim.iter(sessions.load(deployed)):find(function(saved)
+  return saved.id == mapped.id
+end)
+unwind.activate_session(assert(saved_mapped))
+assert(saved_mapped.raw_frames[1].location_status.path_changed, 'reopening must not verify the old mapping')
+assert(select(2, unwind.jump_to_frame(1)))
+assert(api.nvim_buf_get_name(0) == deployed .. '/mapping-new.lua')
+
+print('--> Large repair reviews read historical Git objects without blocking the editor')
+write(deployed, 'repair-runtime.lua', { '-- before', 'return 12', '-- after' })
+local repair_runtime = commit(deployed, 'Record repair source')
+local repair_trace = assert(unwind.ingest(table.concat(vim.fn['repeat']({ 'repair-runtime.lua:2' }, 40), '\n')))
+-- Attach the revision after capture so the first bulk review must fetch its history.
+repair_trace.runtime_sha = repair_runtime
+write(deployed, 'repair-runtime.lua', { 'return 34', '-- changed before', 'return 12', '-- changed after' })
+sidebar.open(repair_trace)
+api.nvim_set_current_win(assert(sidebar.get_sidebar_win()))
+local system, historical_calls = vim.system, 0
+vim.system = function(args, opts, callback)
+  if args[5] == 'cat-file' then
+    historical_calls = historical_calls + 1
+    assert(type(callback) == 'function', 'repair must not wait synchronously for Git history')
+  end
+  return system(args, opts, callback)
+end
+local reviewed, review_error = pcall(function()
+  vim.cmd('normal R')
+  assert(vim.wait(3000, function()
+    return api.nvim_buf_get_name(0):find('unwind://repair/', 1, true) ~= nil
+  end))
+  assert(historical_calls >= 2)
+  has(api.nvim_buf_get_lines(0, 0, 1, false)[1], '# 40 proposed repairs')
+  vim.cmd('normal q')
+end)
+vim.system = system
+assert(reviewed, review_error)
+
 unwind.clear()
 vim.cmd.cd(vim.fn.fnameescape(original_dir))
 isolated.cleanup()

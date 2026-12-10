@@ -2,17 +2,46 @@
 --- Propose and review frame repairs in an editable buffer.
 
 local frames = require('unwind.frames')
+local background = require('unwind.background')
 local git = require('unwind.git')
 local method_anchor = require('unwind.method_anchor')
 local path_util = require('unwind.path')
 local revisions = require('unwind.revisions')
 local sessions = require('unwind.sessions')
 local source = require('unwind.source')
+local source_work = require('unwind.source_work')
 local state = require('unwind.state')
 local ui = require('unwind.ui')
 
 local M = {}
 local source_limit = 256 * 1024
+local background_min_frames = 32
+local requests = {}
+
+local function repair_work()
+  local work = source_work.observe()
+  local process, registered
+  function work.wait_for_process(start)
+    if not registered then
+      work.on_cleanup(function()
+        if process then
+          pcall(process.kill, process, 15)
+        end
+      end)
+      registered = true
+    end
+    local result
+    process = start(function(value)
+      result = value
+    end)
+    while process and not result do
+      coroutine.yield()
+    end
+    process = nil
+    return result
+  end
+  return work
+end
 
 local function local_path(root, path)
   local inside, relative = path_util.is_in_root(path, root)
@@ -36,6 +65,9 @@ local function unique_recorded_line(path, frame, anchor, declaration, ctx)
     ctx.repair_lines[path] = locations
     local lines = buf and vim.api.nvim_buf_get_lines(buf, 0, -1, false) or git.disk_lines(path, ctx)
     for index, line in ipairs(lines or {}) do
+      if ctx.checkpoint and index % 128 == 0 then
+        ctx.checkpoint()
+      end
       if line:find('[%w_]') then
         local hash = git.hash_line(line)
         locations[hash] = locations[hash] or {}
@@ -119,7 +151,8 @@ local function repair_entry(session, frame, edit, ctx)
   end
   local path = target.path
   local display = path and local_path(session.root, path) or frame.path or frame.file or '[unknown]'
-  local candidate = target.available and path and M.suggest(session, frame, path, ctx)
+  local candidate = target.available and path and not (target.status and target.status.path_changed)
+    and M.suggest(session, frame, path, ctx)
   return {
     frame = frame,
     path = path,
@@ -130,12 +163,16 @@ local function repair_entry(session, frame, edit, ctx)
   }
 end
 
-local function scan(session, draft)
-  local ctx = git.context()
+local function scan(session, draft, work)
+  local ctx = git.context(nil, work)
+  ctx.checkpoint = work and work.checkpoint
   ctx.source_only = true
-  revisions.prefetch_runtime(session, ctx)
+  revisions.prefetch_runtime(session, ctx, ctx.checkpoint)
   local rows, entries, proposed = {}, {}, 0
   for index, frame in ipairs(session.raw_frames) do
+    if ctx.checkpoint then
+      ctx.checkpoint()
+    end
     local location = draft.locations[frame.uid]
     local edit = location and location.edit
     if (location or not draft.visible[frame.uid]) and not (edit and edit.action == 'Delete') then
@@ -151,23 +188,29 @@ local function scan(session, draft)
       end
     end
   end
-  return rows, entries, proposed
+  return { rows = rows, entries = entries, proposed = proposed }
 end
 
-local function read_repairs(session, entries, text)
-  local ctx = git.context()
-  revisions.prefetch_runtime(session, ctx)
+local function read_repairs(session, entries, text, work)
+  local ctx = git.context(nil, work)
+  ctx.checkpoint = work and work.checkpoint
+  revisions.prefetch_runtime(session, ctx, ctx.checkpoint)
   local seen, replacements = {}, {}
   local live = frames.positions(session.raw_frames)
   for row, text_line in ipairs(vim.split(text, '\n', { plain = true })) do
+    if ctx.checkpoint then
+      ctx.checkpoint()
+    end
     local line = vim.trim(text_line)
     if line ~= '' and not line:match('^#') then
-      local number, coordinate = line:gsub('\t#.*$', ''):match('^(%d+)%s+(.+)$')
+      local number, coordinate = line:match('^(%d+)%s+(.+)$')
       local index = tonumber(number)
       local entry = index and entries[index]
       if not (index and entry and coordinate) or seen[index] then
         return nil, ('Row %d needs a unique frame number and a local file:line:column.'):format(row)
       end
+      -- Inline comments start after a full coordinate. A hash can be part of the path.
+      coordinate = coordinate:match('^(.-:%d+:%d+)%s+#') or coordinate
       seen[index] = true
       if entry.staged and coordinate == entry.coordinate then
         goto continue
@@ -187,6 +230,10 @@ local function read_repairs(session, entries, text)
         path = session.root .. '/' .. path
       end
       path = git.cached_path(path, ctx)
+      if work then
+        work.track_buffer(ctx.buffers[path])
+        git.source_stat(path, ctx)
+      end
       local anchor = git.anchor(path, line_index, ctx, ctx.modified[path])
       if not anchor then
         return nil, ('Source line is unavailable for frame %d: %s'):format(index, coordinate)
@@ -207,23 +254,13 @@ local function read_repairs(session, entries, text)
   return replacements
 end
 
-function M.open(session)
+local function review_changed()
+  vim.notify('Unwind: The trace changed. Reopen the repair buffer.', vim.log.levels.WARN)
+end
+
+local function open_review(session, draft, result, unchanged)
   local buffer = require('unwind.buffer')
-  local draft = buffer.trace_draft(session)
-  if not draft then
-    return
-  end
-  local revision = sessions.revision(session)
-  local function unchanged()
-    return state.current() == session
-      and sessions.revision(session) == revision
-      and vim.api.nvim_buf_is_valid(draft.buf)
-      and vim.api.nvim_buf_get_changedtick(draft.buf) == draft.tick
-  end
-  local rows, entries, proposed = scan(session, draft)
-  if not unchanged() then
-    return
-  end
+  local rows, entries, proposed = result.rows, result.entries, result.proposed
   if #rows == 0 then
     vim.notify('Unwind: No stale or missing frames to repair.', vim.log.levels.INFO)
     return
@@ -237,30 +274,64 @@ function M.open(session)
     '',
   }
   vim.list_extend(lines, rows)
-  local buf = ui.open_input(function(text)
+  local buf
+  buf = ui.open_input(function(text, complete)
     if not unchanged() then
-      vim.notify('Unwind: The trace changed. Reopen the repair buffer.', vim.log.levels.WARN)
+      review_changed()
       return false
     end
-    local replacements, err = read_repairs(session, entries, text)
-    if not replacements then
-      vim.notify('Unwind: ' .. err, vim.log.levels.WARN)
-      return false
+    local function prepare(work)
+      local replacements, err = read_repairs(session, entries, text, work)
+      if not replacements then
+        return nil, err
+      elseif #replacements == 0 then
+        return 0
+      end
+      local prepared = buffer.prepare_replacements(draft, replacements, work and work.checkpoint)
+      return #replacements, prepared
     end
-    if not unchanged() then
-      vim.notify('Unwind: The trace changed. Reopen the repair buffer.', vim.log.levels.WARN)
-      return false
-    end
-    if #replacements == 0 then
+    local function publish(count, prepared)
+      if not count then
+        vim.notify('Unwind: ' .. prepared, vim.log.levels.WARN)
+        return false
+      end
+      if count == 0 then
+        return true
+      end
+      if not unchanged() or not buffer.stage_replacements(draft, prepared) then
+        review_changed()
+        return false
+      end
+      vim.notify(('Unwind: Staged %d repair(s). Press = in the trace to sync.'):format(count), vim.log.levels.INFO)
       return true
     end
-    if not buffer.stage_replacements(draft, replacements) then
-      vim.notify('Unwind: The trace changed. Reopen the repair buffer.', vim.log.levels.WARN)
-      return false
+    if #session.raw_frames < background_min_frames and vim.api.nvim_buf_line_count(buf) < background_min_frames then
+      return publish(prepare())
     end
-    local message = ('Unwind: Staged %d repair(s). Press = in the trace to sync.'):format(#replacements)
-    vim.notify(message, vim.log.levels.INFO)
-    return true
+
+    local tick = vim.api.nvim_buf_get_changedtick(buf)
+    local task = background.new({
+      is_current = function()
+        return unchanged() and vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_buf_get_changedtick(buf) == tick
+      end,
+      finished = function(reason, err)
+        if reason == 'stale' and vim.api.nvim_buf_is_valid(buf) then
+          vim.notify(
+            'Unwind: Repair validation skipped because the trace, source, or repair text changed.',
+            vim.log.levels.WARN
+          )
+        elseif reason == 'error' then
+          vim.notify('Unwind: Could not validate repairs: ' .. tostring(err), vim.log.levels.ERROR)
+        end
+        if reason ~= 'published' then
+          complete(false)
+        end
+      end,
+    })
+    task:run(prepare, function(count, prepared)
+      complete(publish(count, prepared))
+    end, { work = repair_work() })
+    return 'pending'
   end, {
     name = 'repair',
     title = ' Repair trace · :w stage · q close ',
@@ -269,11 +340,55 @@ function M.open(session)
   })
   if buf then
     vim.api.nvim_buf_call(buf, function()
-      vim.cmd([[syntax match DiffAdd /^\s*\d\+\s\+\zs.\{-}:\d\+:\d\+\ze\%(\t#\|\s*$\)/]])
-      vim.cmd([[syntax match DiffDelete /\t# \zs.\{-}:\d\+:\d\+\ze · /]])
+      vim.cmd([[syntax match DiffAdd /^\s*\d\+\s\+\zs.\{-}:\d\+:\d\+\ze\%(\s\+#\|\s*$\)/]])
+      vim.cmd([[syntax match DiffDelete /\%(:\d\+:\d\+\)\@80<=\s\+# \zs.\{-}:\d\+:\d\+\ze · /]])
       vim.cmd([[syntax match DiffDelete /^\s*# \d\+\s\+\zs.\{-}:\d\+:\d\+\ze\t#/]])
     end)
   end
+end
+
+function M.open(session)
+  background.cancel(requests, 'scan')
+  local draft = require('unwind.buffer').trace_draft(session)
+  if not draft then
+    return
+  end
+  local revision = sessions.revision(session)
+  local files, config = session.files, require('unwind').config
+  local function unchanged()
+    return state.current() == session
+      and sessions.revision(session) == revision
+      and session.files == files
+      and require('unwind').config == config
+      and vim.api.nvim_buf_is_valid(draft.buf)
+      and vim.api.nvim_buf_get_changedtick(draft.buf) == draft.tick
+  end
+  if #session.raw_frames < background_min_frames then
+    local result = scan(session, draft)
+    if unchanged() then
+      open_review(session, draft, result, unchanged)
+    end
+    return
+  end
+  local win, buf = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
+  local task = background.replace(requests, 'scan', {
+    is_current = function()
+      return unchanged() and vim.api.nvim_get_current_win() == win and vim.api.nvim_get_current_buf() == buf
+    end,
+    finished = function(reason, err)
+      if reason == 'stale' then
+        vim.notify('Unwind: Repair review skipped because the view, trace, or source changed.', vim.log.levels.INFO)
+      elseif reason == 'error' then
+        vim.notify('Unwind: Could not review repairs: ' .. tostring(err), vim.log.levels.ERROR)
+      end
+    end,
+  })
+  vim.notify('Unwind: Reviewing stale frame locations…', vim.log.levels.INFO)
+  task:run(function(work)
+    return scan(session, draft, work)
+  end, function(result)
+    open_review(session, draft, result, unchanged)
+  end, { work = repair_work() })
 end
 
 return M

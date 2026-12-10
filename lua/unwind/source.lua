@@ -49,8 +49,8 @@ end
 function M.path_for(session, frame, status)
   local group = M.file_group(session, frame)
   local path = (status and status.source_path)
-    or (group and group.canonical_resolved)
     or frame.resolved_path
+    or (group and group.canonical_resolved)
     or frame.path
     or frame.file
   if not parser.is_non_navigable_path(path) then

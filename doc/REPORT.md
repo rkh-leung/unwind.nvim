@@ -2,7 +2,7 @@
 
 ## Executive Summary
 
-`unwind.nvim` is a lightweight, standalone Neovim plugin designed for Neovim >= 0.10. It establishes the **debugging session as a mutable ordered list of source locations** as its primary abstraction. A stacktrace is only one mechanism to initialize or populate that list; developers can also build debugging paths interactively from cursor locations using Tree-sitter resolution (`:UnwindAdd`), stage steps with native Vim edits and commit them with `=` or `:w`, replace outdated frames (`e`), and save named sessions across Neovim restarts.
+`unwind.nvim` requires Neovim 0.12.7 or later. It establishes the **debugging session as a mutable ordered list of source locations** as its primary abstraction. A stacktrace is only one mechanism to initialize or populate that list; developers can also build debugging paths interactively from cursor locations using Tree-sitter resolution (`:UnwindAdd`), stage steps with native Vim edits and commit them with `=` or `:w`, replace outdated frames (`e`), and save named sessions across Neovim restarts.
 
 Debugging sessions are managed via a persistent session manager (`<leader>w`), inspected with an editable Yazi-style persistent right vertical split sidebar (`sidebar.lua`), and projected as inline virtual line (`virt_lines`) telemetry at fault locations.
 

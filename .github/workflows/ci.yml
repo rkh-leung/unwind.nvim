@@ -24,7 +24,7 @@ jobs:
       - name: Run advisory Lua lint
         run: |
           status=0
-          luacheck lua/ tests/ --std max+busted --globals vim --no-color || status=$?
+          luacheck lua/ tests/ plugin/ bench/ scripts/ --std max+busted --globals vim --no-color || status=$?
           case "$status" in
             0) ;;
             1) echo "::warning::Luacheck reported warnings. See the lint step log." ;;

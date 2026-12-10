@@ -210,4 +210,57 @@ do
   unwind.clear()
 end
 
+print('--> picker_opts merges setup defaults with per-call overrides and inactive filtered saved query')
+do
+  local test_env = require('tests.helpers.environment')
+  local isolated = test_env.setup_isolated_env()
+  local temp_root = test_env.create_temp_dir('picker_opts_root_')
+  local state = require('unwind.state')
+  state.set_root(temp_root)
+
+  local s = sessions.create({
+    root = temp_root,
+    transient = false,
+    saved = true,
+    name = 'Saved Filtered',
+    filter_enabled = true,
+    frames = {
+      { file = 'app/entry.lua', line = 10, method = 'entry' },
+      { file = 'node_modules/pkg/index.js', line = 20, method = 'dep' },
+    },
+  })
+  -- Inactive saved filtered session: get_frames builds temporary projection without mutating saved session
+  assert_eq(#s.frames, 0, 'inactive saved session starts with empty runtime projection')
+  local projected_visible = unwind.get_frames({ session = s })
+  assert_eq(#projected_visible, 1, 'inactive filtered saved session projects visible frames')
+  assert_eq(projected_visible[1].method, 'entry')
+  assert_eq(projected_visible[1].session, s, 'item references original saved session')
+  assert_eq(#s.frames, 0, 'querying inactive saved session leaves it unmutated')
+
+  local projected_all = unwind.get_frames({ session = s, all = true })
+  assert_eq(#projected_all, 2, 'all = true includes hidden vendor frame')
+
+  -- picker_opts forwarding and per-call override
+  unwind.activate_session(s)
+  local seen_opts = {}
+  unwind.setup({
+    picker = function(_, _, opts)
+      seen_opts[#seen_opts + 1] = opts
+    end,
+    picker_opts = { prompt = 'Setup Prompt', layout = 'bottom' },
+  })
+  unwind.search()
+  assert_eq(seen_opts[1].prompt, 'Setup Prompt')
+  assert_eq(seen_opts[1].layout, 'bottom')
+
+  unwind.search({ picker_opts = { prompt = 'Override Prompt' } })
+  assert_eq(seen_opts[2].prompt, 'Override Prompt')
+  assert_eq(seen_opts[2].layout, 'bottom')
+
+  unwind.setup({ picker = 'auto', picker_opts = {} })
+  unwind.clear()
+  isolated.cleanup()
+  test_env.cleanup_all()
+end
+
 print('All picker_spec tests PASSED successfully!')

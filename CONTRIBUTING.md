@@ -6,9 +6,9 @@ The [contributor guide](doc/breakdown.md) walks through running a clean checkout
 
 ## Test platform policy
 
-GitHub Actions runs the full suite on Linux only, in `debian:trixie-slim` with the upstream Neovim 0.12.6 binary and its glibc runtime. The test job installs only Git, Python, curl, and CA certificates, with APT recommendations disabled. Advisory Lua lint runs separately in Alpine.
+GitHub Actions runs the full suite on Linux only, in `debian:trixie-slim` with the upstream binary from the latest stable Neovim release. The test job installs only Git, Python, curl, and CA certificates, with APT recommendations disabled. Advisory Lua lint runs separately in Alpine.
 
-macOS testing is local only. Run the same suite with Neovim 0.12.6 on macOS. Keep the GitHub Actions test job Linux-only and use a slim glibc-based image with the minimum dependencies needed to run the suite.
+macOS testing is local only. Use the latest stable Neovim release for local testing. The minimum supported version is 0.12.7. Keep the GitHub Actions test job Linux-only and use a slim glibc-based image with the minimum dependencies needed to run the suite.
 
 ## Development Setup
 
@@ -18,7 +18,7 @@ macOS testing is local only. Run the same suite with Neovim 0.12.6 on macOS. Kee
    cd unwind.nvim
    ```
 
-2. Run the test suite from the checkout with Git, stable Neovim 0.12.6, and Python 3.10 or later available as `python3`.
+2. Run the test suite from the checkout with Git, the latest stable Neovim, and Python 3.10 or later available as `python3`.
    ```bash
    ./scripts/test.sh
    ```
@@ -38,5 +38,6 @@ macOS testing is local only. Run the same suite with Neovim 0.12.6 on macOS. Kee
 ## Pull Request Guidelines
 
 - Ensure tests pass with `./scripts/test.sh`.
-- Run `stylua --check lua plugin tests bench scripts` and `luacheck lua/ tests/ plugin/ bench/ scripts/ --std max+busted --globals vim --no-color` from the repository root.
+- Run `stylua --check lua plugin tests bench scripts` locally from the repository root.
+- Run `luacheck lua/ tests/ plugin/ bench/ scripts/ --std max+busted --globals vim --no-color`. CI runs the same lint command as an advisory check.
 - Document any new configuration options or user-facing commands.

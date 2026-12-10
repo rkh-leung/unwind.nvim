@@ -22,7 +22,7 @@ When comparing revisions, run the same harness and fixtures on the same machine 
 
 | Area | Timed operations and fixture |
 | --- | --- |
-| Core parsing and editing | Synthetic parser and collector workloads validate retained frame counts. Session creation and mutation have separate timers. Sidebar label changes happen before the render timer. The async case verifies that the child worker completed the parse. |
+| Core parsing and editing | Synthetic parser and collector workloads validate retained frame counts. Session creation and mutation have separate timers. The 200-frame reorder times staging and syncing one move in memory and checks the committed occurrence. Sidebar label changes happen before the render timer. The async case verifies that the child worker completed the parse. |
 | Full and compact Markdown | The core suite tests one real text excerpt shared by 200 frames and 20 real Lua methods. The feature suite compares both report builders with the project filter on, a multiline note, 80 hidden vendor frames, a manual step, and missing and stale locations. It checks the expected source counts and compact signature content. |
 | Session notes | Edit and persist a changed multiline note in a project with two 1,000-frame sessions. Reload and decode those sessions in a separate measurement. Each edit is checked on disk. |
 | Checkout telemetry and line tracking | Capture and import 120 tracked files across two repositories. Measure method verification during full review, saved-session activation, active refresh, source write plus sidebar update, explicit trace sync, manual capture, and cursor-based replacement separately. The review fixtures cover one verified shift and twelve affected files, including a rename and an edited method. |

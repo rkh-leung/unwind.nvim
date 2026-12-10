@@ -278,9 +278,13 @@ do
   local tick = vim.api.nvim_buf_get_changedtick(trace_buf)
   vim.api.nvim_win_call(trace_win, function()
     vim.cmd.undo()
+    -- Headless execution does not drive the interactive redraw loop.
+    if vim.fn.exists('##BufModifiedSet') == 1 then
+      vim.api.nvim_exec_autocmds('BufModifiedSet', { buffer = trace_buf })
+    else
+      vim.api.nvim_exec_autocmds('OptionSet', { pattern = 'modified' })
+    end
   end)
-  -- Run the buffer-local redraw when headless execution detects the change.
-  vim.api.nvim_exec_autocmds('BufModifiedSet', { buffer = trace_buf })
   assert_true(
     vim.wait(500, function()
       local rows = vim.api.nvim_buf_get_lines(trace_buf, 0, -1, false)

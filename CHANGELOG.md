@@ -4,6 +4,10 @@ All notable changes to `unwind.nvim` are documented in this file.
 
 ## [Unreleased]
 
+- Require Neovim 0.12.7 or later and test against the latest stable release.
+- Preserve frame data when undo restores a discarded draft and preserve runtime source checks in saved walkthroughs.
+- Use refreshed path mappings for navigation, validate large repair batches in the background, and accept repair paths containing `#`.
+- Reject invalid explicit annotation indices.
 - Use `:Unwind` for pasted traces, `:Unwind {file}` for files, and `:UnwindSearch[!]` for frame search. The `:UnwindInput`, `:UnwindFile`, and `:UnwindFind[!]` aliases were removed.
 - Preserve existing global mappings during setup and restore individual defaults with `true`. Validate configuration limits and round excerpt lengths down to whole lines.
 - Respect session switches made by lifecycle listeners during import and walkthrough opening. Support interactive exports of explicitly supplied inactive sessions.
@@ -41,7 +45,7 @@ All notable changes to `unwind.nvim` are documented in this file.
 - **Testing & Quality Assurance**:
   - Shared test fixtures in `tests/helpers/init.lua`.
   - Comprehensive edge-case and malformed trace test suite (`tests/edge_case_parser_spec.lua`).
-  - GitHub Actions CI workflow (`.github/workflows/ci.yml`) testing linting, full test suite, and microbenchmarks across macOS and Linux on Neovim v0.10.0 and stable.
+  - Added a GitHub Actions workflow for lint, the test suite, and microbenchmarks on macOS and Linux. See [Contributing](CONTRIBUTING.md#test-platform-policy) for the current policy.
 
 ### Refactored
 - **Modularized Collector**:

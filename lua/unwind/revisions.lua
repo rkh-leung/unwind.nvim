@@ -51,12 +51,13 @@ function M.capture_primary(session, ctx)
   end
 end
 
-local function from_runtime(frame)
-  return frame.origin == 'stacktrace' and not frame.original_location
+-- Walkthrough steps can retain runtime coordinates while displaying as manual.
+function M.from_runtime(frame)
+  return (frame.origin == 'stacktrace' or frame.runtime_source == true) and not frame.original_location
 end
 
 local function runtime_anchor(session, frame, checkout, ctx)
-  if session.runtime_sha and from_runtime(frame) and checkout and checkout.repo then
+  if session.runtime_sha and M.from_runtime(frame) and checkout and checkout.repo then
     local text, available = git.runtime_line(checkout.repo, session.runtime_sha, checkout.path, frame.line or 1, ctx)
     return git.hash_line(text), available
   end
@@ -100,7 +101,7 @@ function M.prefetch_runtime(session, ctx, checkpoint)
   end
   local repos, seen = {}, {}
   for _, frame in ipairs(session.raw_frames) do
-    if from_runtime(frame) then
+    if M.from_runtime(frame) then
       local checkout = frame.checkout
       local repo, relative = checkout and checkout.repo, checkout and checkout.path
       if not repo and frame.navigable and frame.resolved_path then
@@ -207,13 +208,14 @@ function M.recorded(session, checkout)
   return checkout and (checkout.override or (session.checkout_revisions or {})[checkout.repo])
 end
 
-local function source_path(session, frame, ctx)
+local function recorded_source(frame)
   local capture = frame.checkout
-  local target = capture and capture.repo and (capture.repo .. '/' .. capture.path)
+  return (capture and capture.repo and (capture.repo .. '/' .. capture.path))
     or (frame.method_anchor and frame.method_anchor.path)
-    or frame.resolved_path
-    or frame.path
-    or frame.file
+end
+
+local function source_path(session, frame, ctx)
+  local target = frame.resolved_path or recorded_source(frame) or frame.path or frame.file
   if not target or target == '' then
     return
   end
@@ -253,12 +255,17 @@ function M.check(session, frame, ctx)
   if not target then
     return status
   end
+  local captured_path = recorded_source(frame)
+  if captured_path
+    and path_util.comparison_key(target) ~= path_util.comparison_key(git.cached_path(captured_path, ctx))
+  then
+    status.stale = true
+    status.path_changed = true
+    status.reason = 'Resolved source differs from the recorded source path. Review and replace the frame.'
+    return status
+  end
   if ctx.track_buffer then
     ctx.track_buffer(ctx.buffers[target])
-  end
-  if frame.method_anchor and target ~= frame.method_anchor.path then
-    status.stale, status.reason = true, "The recorded method's source path changed."
-    return status
   end
   local from_buffer = not ctx.disk_only and ctx.modified[target]
   local stat = git.source_stat(target, ctx)
@@ -347,11 +354,11 @@ function M.refresh_source(session, path)
 
   for _, frame in ipairs(session.raw_frames or {}) do
     if M.can_check(frame) then
-      local checkout = frame.checkout
-      local recorded_path = (frame.method_anchor and frame.method_anchor.path)
-        or (checkout and checkout.repo and (checkout.repo .. '/' .. checkout.path))
-        or (frame.location_status and frame.location_status.source_path)
-      if (recorded_path or source_path(session, frame, source_context())) == path then
+      local recorded_path = recorded_source(frame)
+      local resolved = frame.resolved_path or recorded_path
+      if resolved == path or ((not resolved or resolved ~= recorded_path)
+          and source_path(session, frame, source_context()) == path)
+      then
         frame.location_status = M.check(session, frame, source_context())
         changed = true
       end

@@ -12,7 +12,11 @@ The workflow changes in stages 1 and 2 and the import diagnostics in stage 3 lan
 | **2. Consolidate frame identity, source review, and scheduling** | Implemented. Performance and release checks remain open. | Frame UIDs and selection restoration share an owner. Source consumers use the same reviewed target. Import, refresh, export, and compare share a scheduler with explicit publication and cancellation rules. The timing check shows similar sampled editor-loop gaps on the tested 120-source fixtures and a modest increase in full export completion time. Comparison completion varied between runs. [Frame and source workflows](../tests/frame_source_workflow_spec.lua) · [Background workflows](../tests/background_workflow_spec.lua) · [Publication rules](ARCHITECTURE.md#import-refresh-and-export-scheduling) · [Maintenance timing check](performance-report.md#maintenance-order-timing-check) |
 | **3. Choose the next product work** | Import diagnostics implemented. | Imports report retained frames and which limits truncated the input. Portable session backup and restore and source jumps from comparison rows remain open. If walkthroughs become a primary feature, prioritize their lifecycle and packaging. [Import diagnostics workflows](../tests/import_diagnostics_spec.lua) · [Walkthrough checklist](#mcp-walkthrough-and-command-consolidation) |
 
-The remaining release review items include a terminal smoke test and verification of the advertised minimum Neovim version. The fixture checks covered macOS with Neovim 0.12.6. The existing CI workflow exercises upstream stable on Linux.
+Release review includes a terminal smoke test. Use the latest stable Neovim release for development and release checks. The minimum supported version is 0.12.7. The existing CI workflow exercises upstream stable on Linux.
+
+## Call stack diagrams
+
+The [call stack diagram implementation plan](call-stack-diagrams.md) tracks pre-implementation checks, user-selectable renderers, Kitty image display, and release acceptance.
 
 ## Full export coverage
 

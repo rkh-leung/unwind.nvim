@@ -301,7 +301,7 @@ do
   local session = sessions.create({ root = cwd, frames = frames, transient = true })
   session.frames = frames
   session.files = { { file = 'app/services/process.rb', available = true } }
-  sidebar.open(session, {})
+  sidebar.open(session)
 
   table.insert(
     results,
@@ -516,6 +516,7 @@ end
 -- 14. Reorder one location in a 200-frame session with a real source file.
 do
   local actions = require('unwind.session_actions')
+  local trace = require('unwind.buffer')
   local source = 'reorder.txt'
   assert(vim.fn.writefile({ 'source' }, cwd .. '/' .. source) == 0)
   local frames = {}
@@ -525,21 +526,28 @@ do
   local session = sessions.create({ root = cwd, transient = true, frames = frames })
   local config = { ignore_patterns = {} }
   actions.rebuild_derived(session, config)
+  local previous = unwind.state.active_session
+  unwind.state.active_session = session
+  sidebar.open(session)
+  local buf = assert(trace.get())
 
   table.insert(
     results,
-    measure('Reorder one frame in a 200-frame trace', function()
-      actions.move_frame_in_session(session, 1, 2, nil, config)
+    measure('Stage and sync one move in a 200-frame trace', function()
+      assert(unwind.move_frame_in_session(session, 1, 2))
+      assert(trace.synchronize(buf, session, { skip_confirm = true }))
       return session.frames[2]
     end, {
       prepare = function()
-        return session.frames[1]
+        return session.frames[1].uid
       end,
-      check = function(result, _, target)
-        assert(result == target and session.raw_frames[2] == target and session.files[1].available)
+      check = function(result, _, uid)
+        assert(result.uid == uid and session.raw_frames[2].uid == uid and session.files[1].available)
       end,
     })
   )
+  sidebar.hide()
+  unwind.state.active_session = previous
 end
 
 -- 15. Async parsing latency

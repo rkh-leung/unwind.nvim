@@ -15,7 +15,7 @@ CONTENTS                                                      *unwind-contents*
 ==============================================================================
 1. INTRODUCTION                                         *unwind* *unwind-intro*
 
-unwind.nvim is a debugging session and call-trace manager for Neovim 0.10
+unwind.nvim is a debugging session and call-trace manager for Neovim 0.12.7
 or later. A session contains an ordered list of source locations. Import a
 stacktrace, build a session by exploring code, or combine both workflows.
 
@@ -308,8 +308,9 @@ Verification requires a supported Tree-sitter parser and a file up to 256 KiB.
 With a runtime SHA, a unique nearby match for the recorded line and both
 adjacent lines can verify a shift without a parser. Frames without that
 evidence keep their recorded-line checks.
-A red Stale label marks a recorded line that needs review. Open it normally
-to inspect the recorded coordinate or use R to repair unresolved frames.
+A Stale label in the colorscheme's diagnostic error color marks a recorded
+line that needs review. Open it to inspect the recorded coordinate or use R
+to repair unresolved frames.
 
 Import reads a "Runtime revision: <sha>" line when present. Unwind checks
 historical source automatically when it is available in local Git and
@@ -336,6 +337,9 @@ Repair stale frames in bulk                                *unwind-bulk-repair*
 
 3. Run :w in the repair buffer to validate and stage the uncommented rows
    together in the trace. A successful write closes the repair buffer.
+   Large reviews and writes validate in the background. Keep the originating
+   trace view current while the review opens. Editing the repair text during
+   validation cancels that write, so you can submit the revised rows again.
    Press R again before syncing to revise a staged destination or repair
    more frames. Skipping a row leaves its current draft state as is. Press q
    to close the repair buffer and discard edits to that batch.

@@ -266,3 +266,68 @@ assert(vim.bo[inspection].filetype == 'json')
 vim.cmd.only()
 press('q')
 assert(not api.nvim_buf_is_valid(inspection) and #api.nvim_tabpage_list_wins(0) == 1)
+
+print('--> A walkthrough retains runtime verification after saving and reopening')
+local function git(...)
+  local args = {
+    'git',
+    '-C',
+    root,
+    '-c',
+    'commit.gpgsign=false',
+    '-c',
+    'user.name=Unwind Test',
+    '-c',
+    'user.email=unwind@example.invalid',
+  }
+  vim.list_extend(args, { ... })
+  local result = vim.system(args, { text = true }):wait()
+  assert(result.code == 0, result.stderr)
+  return vim.trim(result.stdout)
+end
+
+git('init', '--quiet')
+assert(vim.fn.writefile({ 'return 1' }, root .. '/runtime_check.lua') == 0)
+git('add', 'runtime_check.lua')
+git('commit', '-m', 'Runtime source')
+local runtime = git('rev-parse', 'HEAD')
+assert(vim.fn.writefile({ 'return 2' }, root .. '/runtime_check.lua') == 0)
+git('commit', '-am', 'Local source')
+local runtime_trace = assert(unwind.ingest('Runtime revision: ' .. runtime .. '\nruntime_check.lua:1'))
+local runtime_frame = runtime_trace.raw_frames[1]
+assert(runtime_frame.location_status.stale and not runtime_frame.source_anchor)
+assert(sessions.add_frame(runtime_trace, { file = 'runtime_check.lua', line = 1, origin = 'manual' }))
+
+vim.notify = function(message)
+  messages[#messages + 1] = message
+end
+local runtime_exchange, runtime_attachment = start(false)
+local submitted = rpc(package, runtime_exchange, {
+  call(1, 'propose_walkthrough', propose(runtime_attachment.snapshot, {
+    { id = 'frame-1', note = 'Inspect the runtime frame' },
+    { id = 'frame-2', note = 'Inspect the local step' },
+  })),
+})[1]
+assert(not submitted.result.isError)
+vim.cmd.UnwindWalkthroughOpen(runtime_attachment.snapshot)
+local runtime_draft = assert(state.current())
+assert(runtime_draft ~= runtime_trace and runtime_draft.runtime_sha == runtime)
+local function check_runtime_draft(draft)
+  assert(draft.origin == 'walkthrough')
+  assert(draft.raw_frames[1].origin == 'manual' and draft.raw_frames[2].origin == 'manual')
+  assert(draft.raw_frames[1].location_status.stale, 'walkthrough lost the runtime mismatch')
+  assert(not draft.raw_frames[2].location_status.stale, 'a local step was compared to the runtime revision')
+  local selected_runtime, opened_runtime = unwind.jump_to_frame(1)
+  assert(selected_runtime and opened_runtime)
+  assert(messages[#messages]:find('Opened the recorded line in changed source', 1, true))
+end
+check_runtime_draft(runtime_draft)
+local saved_runtime = sessions.load(root)
+assert(sessions.save_working(runtime_draft, 'Runtime walkthrough', saved_runtime, root))
+local reloaded_runtime = vim.iter(sessions.load(root)):find(function(saved)
+  return saved.id == runtime_draft.id
+end)
+unwind.activate_session(assert(reloaded_runtime))
+check_runtime_draft(reloaded_runtime)
+vim.cmd.UnwindWalkthroughClose(runtime_attachment.snapshot)
+vim.notify = original_notify

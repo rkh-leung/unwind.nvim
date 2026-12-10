@@ -144,31 +144,28 @@ function M.get_or_create()
     end,
   })
 
-  vim.api.nvim_create_autocmd('BufModifiedSet', {
-    group = augroup,
-    buffer = buf,
-    callback = function()
-      local view = rendered_view
-      if view and (view.refresh_pending or next(view.edits)) and not vim.bo[buf].modified then
-        vim.schedule(function()
-          if
-            rendered_view == view
-            and vim.api.nvim_buf_is_valid(buf)
-            and not vim.bo[buf].modified
-            and state.current() == view.session
-          then
-            M.render(view.session, buf)
-            if rendered_view and rendered_view.buf == buf and rendered_view.session == view.session then
-              -- Undo can restore the clean rows while redo still refers to
-              -- draft UIDs. Keep their payloads across this repaint.
-              rendered_view.edits = view.edits
-              rendered_view.selected_draft = view.selected_draft
-            end
-          end
-        end)
+  local function redraw_clean_trace(args)
+    local view = rendered_view
+    if args.buf ~= buf or not view or vim.bo[buf].modified or not (view.refresh_pending or next(view.edits)) then
+      return
+    end
+    vim.schedule(function()
+      if
+        rendered_view == view
+        and vim.api.nvim_buf_is_valid(buf)
+        and not vim.bo[buf].modified
+        and state.current() == view.session
+      then
+        M.render(view.session, buf)
       end
-    end,
-  })
+    end)
+  end
+
+  if vim.fn.exists('##BufModifiedSet') == 1 then
+    vim.api.nvim_create_autocmd('BufModifiedSet', { group = augroup, buffer = buf, callback = redraw_clean_trace })
+  else
+    vim.api.nvim_create_autocmd('OptionSet', { group = augroup, pattern = 'modified', callback = redraw_clean_trace })
+  end
 
   vim.api.nvim_create_autocmd('BufWritePost', {
     group = augroup,
@@ -372,6 +369,7 @@ local function mark_frame_row(buf, buf_line, line_text, f, session)
     vim.api.nvim_buf_set_extmark(buf, ns_buffer, buf_line, 0, {
       end_col = prefix_end,
       conceal = '',
+      invalidate = true,
     })
   end
 
@@ -383,20 +381,28 @@ local function mark_frame_row(buf, buf_line, line_text, f, session)
     is_avail = f.navigable
   end
 
-  if f.note ~= nil and f.note ~= '' then
-    vim.api.nvim_buf_set_extmark(buf, ns_buffer, buf_line, 0, {
-      end_row = buf_line + 1, hl_group = 'UnwindSidebarAnnotated',
+  -- Keep the row foreground off the stale label so Neovim can draw its error color.
+  local text_start = prefix_end or 0
+  if prefix_end and f.location_status and f.location_status.stale then
+    text_start = math.min(prefix_end + #stale_label, #line_text)
+    vim.api.nvim_buf_set_extmark(buf, ns_buffer, buf_line, prefix_end, {
+      end_col = text_start,
+      hl_group = 'DiagnosticError',
+      invalidate = true,
     })
   end
-
-  vim.api.nvim_buf_set_extmark(buf, ns_buffer, buf_line, 0, {
-    end_row = buf_line + 1, hl_group = is_avail and 'UnwindSidebarMuted' or 'UnwindSidebarMissing',
-  })
-  if prefix_end and f.location_status and f.location_status.stale then
-    vim.api.nvim_buf_set_extmark(buf, ns_buffer, buf_line, prefix_end, {
-      end_col = math.min(prefix_end + #stale_label, #line_text),
-      hl_group = 'DiagnosticError',
-      priority = 200,
+  if text_start < #line_text then
+    if f.note ~= nil and f.note ~= '' then
+      vim.api.nvim_buf_set_extmark(buf, ns_buffer, buf_line, text_start, {
+        end_col = #line_text,
+        hl_group = 'UnwindSidebarAnnotated',
+        invalidate = true,
+      })
+    end
+    vim.api.nvim_buf_set_extmark(buf, ns_buffer, buf_line, text_start, {
+      end_col = #line_text,
+      hl_group = is_avail and 'UnwindSidebarMuted' or 'UnwindSidebarMissing',
+      invalidate = true,
     })
   end
 end
@@ -484,9 +490,10 @@ local function stage_frame(session, frame, raw_index, replaced, action, insert_r
   local line = M.format_frame_line(display, row + 1, session, view.width)
   if action == 'Delete' then
     line = ('^%d Delete hidden frame: %s'):format(uid, frame.file or frame.path)
+    display.location_status = nil
   end
   vim.api.nvim_buf_set_lines(buf, row, last, false, { line })
-  vim.api.nvim_buf_set_extmark(buf, ns_buffer, row, 0, { end_col = #tostring(uid) + 2, conceal = '' })
+  mark_frame_row(buf, row, line, display, session)
   local win = vim.fn.bufwinid(buf)
   if win ~= -1 then
     pcall(vim.api.nvim_win_set_cursor, win, { row + 1, 0 })
@@ -587,15 +594,20 @@ function M.stage_move(session, from, to, after)
   return true
 end
 
---- Stage a reviewed set in a single buffer change and undo step.
-function M.stage_replacements(draft, replacements)
+--- Prepare the rows without changing the trace or its staged edits.
+function M.prepare_replacements(draft, replacements, checkpoint)
   local buf, view = draft.buf, rendered_view
   if not view or view.buf ~= buf or view.session ~= draft.session then
-    return false
+    return
   end
-  local rows, row_frames = draft.rows, draft.row_frames
+  local rows = vim.tbl_extend('force', {}, draft.rows)
+  local row_frames = vim.tbl_extend('force', {}, draft.row_frames)
+  local edits = {}
   local selected = view.selected_draft
   for _, item in ipairs(replacements) do
+    if checkpoint then
+      checkpoint()
+    end
     local original, frame = item.original, item.frame
     local location = draft.locations[original.uid]
     preserve_original(original, frame)
@@ -608,12 +620,25 @@ function M.stage_replacements(draft, replacements)
     local display = vim.tbl_extend('force', frame, { uid = uid })
     row_frames[row] = display
     rows[row] = M.format_frame_line(display, row, view.session, view.width)
-    view.edits[uid] = { frame = frame, replaced = original.uid, action = 'Replace', hidden = hidden }
+    edits[uid] = { frame = frame, replaced = original.uid, action = 'Replace', hidden = hidden }
     if not hidden and (not selected or (location and selected == location.uid)) then
       selected = uid
     end
   end
-  view.selected_draft = selected
+  return { view = view, rows = rows, row_frames = row_frames, edits = edits, selected = selected }
+end
+
+--- Publish a reviewed set in a single buffer change and undo step.
+function M.stage_replacements(draft, prepared)
+  local buf, view = draft.buf, prepared and prepared.view
+  if not view or rendered_view ~= view or vim.api.nvim_buf_get_changedtick(buf) ~= draft.tick then
+    return false
+  end
+  local rows, row_frames = prepared.rows, prepared.row_frames
+  for uid, edit in pairs(prepared.edits) do
+    view.edits[uid] = edit
+  end
+  view.selected_draft = prepared.selected
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, rows)
   -- Rebuild row marks after the single undoable buffer change.
   vim.api.nvim_buf_clear_namespace(buf, ns_buffer, 0, -1)
@@ -693,7 +718,8 @@ end
 ---@param session table
 ---@param target_buf? integer
 ---@param target_win? integer
-function M.render(session, target_buf, target_win)
+---@param reset_undo? boolean
+function M.render(session, target_buf, target_win, reset_undo)
   if not session then
     return
   end
@@ -727,11 +753,12 @@ function M.render(session, target_buf, target_win)
     end
   end
 
+  local previous = rendered_view and rendered_view.buf == buf and rendered_view
   local undo_levels
-  if rendered_view and rendered_view.buf == buf and rendered_view.session ~= session then
-    -- The shared buffer belongs to a different session now. Its old rows cannot be undone into this one.
+  if reset_undo or (previous and previous.session ~= session) then
     undo_levels = vim.bo[buf].undolevels
     vim.bo[buf].undolevels = -1
+    previous = nil
   end
   if undo_levels or not vim.deep_equal(vim.api.nvim_buf_get_lines(buf, 0, -1, false), lines) then
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
@@ -739,9 +766,20 @@ function M.render(session, target_buf, target_win)
   if undo_levels then
     vim.bo[buf].undolevels = undo_levels
   end
-  vim.bo[buf].modified = false
+  if vim.bo[buf].modified then
+    vim.bo[buf].modified = false
+  end
   if buf == canonical_buf then
-    rendered_view = { buf = buf, session = session, frames = frames, width = win_width, shifts = shifts, edits = {} }
+    -- Undo and redo can restore draft rows after discard or a same-session redraw.
+    rendered_view = {
+      buf = buf,
+      session = session,
+      frames = frames,
+      width = win_width,
+      shifts = shifts,
+      edits = previous and previous.edits or {},
+      selected_draft = previous and previous.selected_draft or nil,
+    }
   end
 
   if #frames == 0 then
@@ -868,22 +906,9 @@ function M.set_active(session, index, target_buf, target_win)
 
   vim.api.nvim_buf_clear_namespace(buf, ns_active, 0, -1)
 
-  local file_entry = (frames[index].file_index and session.files) and session.files[frames[index].file_index] or nil
-  local is_avail = true
-  if file_entry then
-    is_avail = file_entry.available ~= false
-  elseif frames[index].navigable ~= nil then
-    is_avail = frames[index].navigable
-  end
-
   vim.api.nvim_buf_set_extmark(buf, ns_active, target_buf_line, 0, {
-    end_row = target_buf_line + 1, hl_group = 'UnwindSidebarActive',
+    line_hl_group = 'UnwindSidebarActive',
   })
-  if not is_avail then
-    vim.api.nvim_buf_set_extmark(buf, ns_active, target_buf_line, 0, {
-      end_row = target_buf_line + 1, hl_group = 'UnwindSidebarMissing',
-    })
-  end
 end
 
 --- Parse a manually entered line (without ^<uid>) into frame objects
@@ -892,9 +917,8 @@ end
 ---@param config table
 ---@return table[]? frames
 local function parse_manual_buffer_line(line, session, config)
-  local clean_line = line:gsub('^%s*%^%d+%s+', '')
-  local clean_trimmed = vim.trim(clean_line)
-  local parsed = parser.parse(clean_line, { root = session.root, path_mappings = config.path_mappings })
+  local clean_trimmed = vim.trim(line)
+  local parsed = parser.parse(line, { root = session.root, path_mappings = config.path_mappings })
   if parsed and #parsed > 0 then
     for _, pf in ipairs(parsed) do
       pf.origin = 'manual'
@@ -982,7 +1006,7 @@ function M.synchronize(buf, session, opts)
   for _, line in ipairs(lines) do
     local trimmed = vim.trim(line)
     if trimmed ~= '' then
-      local uid = tonumber(line:match('^%^(%d+)%s+'))
+      local uid = tonumber(trimmed:match('^%^(%d+)%s+'))
       if uid then
         local raw_frame = raw_frames[positions[uid]]
         -- Undo can restore a hidden row. That occurrence is already preserved by merge_visible.
@@ -1039,15 +1063,8 @@ function M.synchronize(buf, session, opts)
             )
           end
         elseif not raw_frame then
-          local parsed = parse_manual_buffer_line(line, session, config)
-          if parsed then
-            for _, pf in ipairs(parsed) do
-              table.insert(reconciled_visible_frames, pf)
-              table.insert(actions_summary, string.format('Add: %s:%d', pf.file or pf.path, pf.line or 1))
-            end
-          else
-            table.insert(skipped_lines, trimmed)
-          end
+          vim.notify('Unwind: Unrecognized trace row. Undo the edit or press <BS> to discard it.', vim.log.levels.WARN)
+          return false
         end
       else
         -- User opened a line with o/O or pasted path/to/file.lua:42
@@ -1203,7 +1220,7 @@ function M.synchronize(buf, session, opts)
   end
 
   session_actions.refresh_active_presentation(session, true)
-  M.render(session, buf)
+  M.render(session, buf, nil, true)
   return true
 end
 

@@ -207,6 +207,47 @@ do
   unwind.clear()
 end
 
+print('--> [Sidebar] Stale labels and newly staged frames use their visible colors...')
+do
+  local session = sessions.create({
+    root = vim.fn.getcwd(),
+    transient = true,
+    frames = {
+      { file = 'first.lua', line = 1 },
+      { file = 'second.lua', line = 2 },
+      { file = 'missing.lua', line = 3 },
+    },
+  })
+  session.frames = session.raw_frames
+  session.frames[2].location_status = { stale = true }
+  session.frames[3].navigable = false
+  require('unwind.state').set_current(session)
+  sidebar.open(session)
+  local win = assert(sidebar.get_sidebar_win())
+  local start = vim.fn.win_screenpos(win)
+  local function cell(row, column)
+    return vim.fn.screenattr(start[1] + row, start[2] + column - 1)
+  end
+
+  vim.cmd.redraw()
+  assert_eq(vim.fn.screenstring(start[1] + 2, start[2]), 'S', 'stale label is visible')
+  assert_eq(cell(2, 1), cell(3, 6), 'stale label uses the same error color as a missing row')
+  assert_true(cell(2, 1) ~= cell(2, 6), 'stale label stands out from the rest of the row')
+  sidebar.set_active(session, 2)
+  vim.cmd.redraw()
+  assert_true(cell(2, 1) ~= cell(2, 6), 'selection preserves the stale label highlight')
+  sidebar.set_active(session, 1)
+
+  assert_true(buffer.stage_location(session, { file = 'added.lua', line = 4 }, 2), 'location staged')
+  vim.cmd.redraw()
+  assert_eq(vim.fn.screenstring(start[1] + 2, start[2] + 5), 'a', 'staged frame is visible')
+  assert_eq(cell(2, 6), cell(3, 6), 'staged and existing frame text use the same color')
+  assert_eq(cell(3, 1), cell(4, 6), 'stale label keeps the error color after inserting a row')
+
+  buffer.render(session)
+  unwind.clear()
+end
+
 print('--> [Sidebar] Frame jumps prefer the current tab and split there when needed...')
 do
   local original_tab = vim.api.nvim_get_current_tabpage()

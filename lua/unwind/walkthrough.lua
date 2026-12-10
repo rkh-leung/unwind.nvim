@@ -1,5 +1,6 @@
 local M = {}
 local attachment = require('unwind.attachment')
+local revisions = require('unwind.revisions')
 local state = require('unwind.state')
 local api = vim.api
 local chats, exchanges, directories, views = {}, {}, {}, {}
@@ -73,6 +74,7 @@ local function open_draft(selected, proposal)
     local entry = entries[index]
     frame.checkout = vim.deepcopy(entry.checkout)
     frame.checkout_pending = entry.checkout_pending
+    frame.runtime_source = capture.runtime_sha and revisions.from_runtime(entry) or nil
     frame.source_anchor = entry.source_anchor
     frame.method_anchor = vim.deepcopy(entry.method_anchor)
     frame.original_location = vim.deepcopy(entry.original_location)
